@@ -510,34 +510,39 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
 static BOOL add_item_direct(int itemId, int count) {
     Il2CppObject* save = getsave();
     if (!save || !gLocalSaveClass) return NO;
-    int32_t id = itemId, cnt = count > 0 ? count : 1;
-    void* a[2] = { &id, &cnt };
+    int total = count > 0 ? count : 1;
+    if (total > 50) total = 50;
     Il2CppMethod* gm = il2cpp_class_get_method_from_name(gLocalSaveClass, "GetNewEquipByID", 2);
     if (!gm) { LOG(@"GetNewEquipByID method not found"); return NO; }
-    Il2CppObject* exc = NULL;
-    Il2CppObject* one = il2cpp_runtime_invoke(gm, save, a, &exc);
-    if (exc || !one) { LOG(@"GetNewEquipByID failed exc=%p one=%p", exc, one); return NO; }
-    // AddEquipInternal requires a non-empty UniqueID; GetNewEquipByID leaves it null.
-    Il2CppClass* ok = il2cpp_object_get_class(one);
-    Il2CppField* uidF = il2cpp_class_get_field_from_name(ok, "UniqueID");
-    if (uidF) {
-        Il2CppString* uid = istr([NSString stringWithFormat:@"nqsh-%d-%lld", itemId, (long long)time(NULL) * 1000LL]);
-        if (uid && il2cpp_field_set_value) il2cpp_field_set_value(one, uidF, uid);
-    }
     Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
     if (!eqData) { LOG(@"GetEquips null"); return NO; }
     Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
     Il2CppMethod* am = find_method_typed(eqClass, "AddEquipInternal", 2, "EquipOne");
     if (!am) am = find_method_typed(eqClass, "AddEquipInternal", 2, NULL);
     if (!am) { LOG(@"AddEquipInternal(2) not found"); return NO; }
-    int32_t source = 0;
-    void* aa[2] = { &one, &source };
-    exc = NULL;
-    Il2CppObject* r = il2cpp_runtime_invoke(am, eqData, aa, &exc);
-    LOG(@"AddEquipInternal(exc=%p r=%p)", exc, r);
-    if (exc) return NO;
-    call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
-    return YES;
+    int32_t id = itemId, oneCnt = 1;
+    void* a[2] = { &id, &oneCnt };
+    BOOL anyOk = NO;
+    long long stamp = (long long)time(NULL);
+    for (int i = 0; i < total; i++) {
+        Il2CppObject* exc = NULL;
+        Il2CppObject* one = il2cpp_runtime_invoke(gm, save, a, &exc);
+        if (exc || !one) { LOG(@"GetNewEquipByID failed exc=%p one=%p", exc, one); break; }
+        Il2CppClass* ok = il2cpp_object_get_class(one);
+        Il2CppField* uidF = il2cpp_class_get_field_from_name(ok, "UniqueID");
+        if (uidF) {
+            Il2CppString* uid = istr([NSString stringWithFormat:@"nqsh-%d-%lld-%d", itemId, stamp, i]);
+            if (uid && il2cpp_field_set_value) il2cpp_field_set_value(one, uidF, &uid);
+        }
+        int32_t source = 0;
+        void* aa[2] = { &one, &source };
+        exc = NULL;
+        il2cpp_runtime_invoke(am, eqData, aa, &exc);
+        if (!exc) anyOk = YES; else { LOG(@"AddEquipInternal exc=%p at %d", exc, i); break; }
+    }
+    if (anyOk) call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
+    LOG(@"add_item_direct(%d,%d) -> %d", itemId, total, anyOk ? 1 : 0);
+    return anyOk;
 }
 
 static Il2CppClass* find_dropdata_class(void) {
