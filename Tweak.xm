@@ -191,7 +191,6 @@ static Il2CppMethod* find_method_typed(Il2CppClass* klass, const char* name, int
             const Il2CppType* pt = il2cpp_method_get_param(m, 0);
             char* tn = il2cpp_type_get_name(pt);
             BOOL ok = (tn && strstr(tn, paramContains) != NULL);
-            if (tn) free(tn);
             if (!ok) continue;
         }
         return m;
@@ -497,7 +496,6 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
             const Il2CppType* pt = il2cpp_method_get_param(m, 0);
             char* tn = il2cpp_type_get_name(pt);
             ok = (tn && strstr(tn, paramContains) != NULL);
-            if (tn) free(tn);
         }
         if (ok && returnContains) {
             Il2CppMethod* dummy = m; (void)dummy;
