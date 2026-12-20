@@ -2,7 +2,7 @@
 // Target: UnityFramework.framework (IL2CPP), app version 1.23.6211 / build 6211
 //
 // Features:
-//  - 3-finger double-tap toggles a portrait cheat menu (UIKit overlay window).
+//  - Floating draggable "NQ" button toggles a portrait cheat menu (UIKit overlay window).
 //  - Full player data view: dumps every sync-key object as JSON (localsave, localequip, localhero, ...)
 //    plus live currency readouts.
 //  - Edit/set/add currencies, add any ConfigEquipStat item/equip (ID + count), grant avatar/frame/title,
@@ -781,7 +781,7 @@ static void force_save_and_upload(void) {
     ]];
 
     self.status = [[UILabel alloc] init];
-    self.status.text = @"Sẵn sàng. 3 ngón chạm 2 lần để đóng/mở.";
+    self.status.text = @"Sẵn sàng. Chạm nút NQ để đóng/mở.";
     self.status.numberOfLines = 0;
     self.status.font = [UIFont systemFontOfSize:11];
     self.status.textColor = [UIColor colorWithRed:0.3 green:1.0 blue:0.4 alpha:1.0];
@@ -1072,7 +1072,7 @@ static void force_save_and_upload(void) {
 @end
 
 // ---------------------------------------------------------------------------
-// Overlay window + gesture handling
+// Overlay windows: menu (+20) and floating toggle button (+19)
 // ---------------------------------------------------------------------------
 @interface _NQSHMenuWindow : UIWindow
 @end
@@ -1083,47 +1083,44 @@ static void force_save_and_upload(void) {
 }
 @end
 
+@interface _NQSHFloatWindow : UIWindow
+@end
+@implementation _NQSHFloatWindow
+@end
+
 static _NQSHMenuWindow* gMenuWindow = nil;
 static NQSHMenuController* gMenuVC = nil;
 static BOOL gMenuVisible = NO;
+static _NQSHFloatWindow* gFloatWindow = nil;
 
 static void showMenu(void);
 static void hideMenu(void);
+static void showFloatButton(void);
 
-@interface NQSHGestureHandler : NSObject
-+ (instancetype)shared;
-- (void)onSecretTap:(UITapGestureRecognizer*)gr;
-@end
-@implementation NQSHGestureHandler
-+ (instancetype)shared {
-    static NQSHGestureHandler* inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ inst = [[NQSHGestureHandler alloc] init]; });
-    return inst;
+// iOS 13+ requires a window scene for overlay windows; fall back for older apps.
+static UIWindow* create_overlay_window(Class cls, CGRect frame, CGFloat level) {
+    UIWindow* w = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene* scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                w = [[cls alloc] initWithWindowScene:(UIWindowScene*)scene];
+                break;
+            }
+        }
+    }
+    if (!w) w = [[cls alloc] initWithFrame:frame];
+    w.frame = frame;
+    w.windowLevel = level;
+    w.backgroundColor = [UIColor clearColor];
+    return w;
 }
-- (void)onSecretTap:(UITapGestureRecognizer*)gr {
-    if (gr.state != UIGestureRecognizerStateEnded) return;
-    static CFTimeInterval lastFire = 0;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - lastFire < 0.6) return; // debounce: recognizer may exist on multiple views
-    lastFire = now;
-    if (gMenuVisible) hideMenu(); else showMenu();
-}
-@end
 
 static void showMenu(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gMenuWindow) {
-            gMenuWindow = [[_NQSHMenuWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-            gMenuWindow.windowLevel = UIWindowLevelAlert + 20;
-            gMenuWindow.backgroundColor = [UIColor clearColor];
+            gMenuWindow = (_NQSHMenuWindow*)create_overlay_window([_NQSHMenuWindow class], [UIScreen mainScreen].bounds, UIWindowLevelAlert + 20);
             gMenuVC = [[NQSHMenuController alloc] init];
             gMenuWindow.rootViewController = gMenuVC;
-            UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:[NQSHGestureHandler shared] action:@selector(onSecretTap:)];
-            tap.numberOfTapsRequired = 2;
-            tap.numberOfTouchesRequired = 3;
-            tap.cancelsTouchesInView = NO;
-            [gMenuWindow addGestureRecognizer:tap];
         }
         gMenuWindow.frame = [UIScreen mainScreen].bounds;
         gMenuWindow.hidden = NO;
@@ -1136,58 +1133,86 @@ static void hideMenu(void) {
         gMenuVisible = NO;
         gMenuWindow.hidden = YES;
         for (UIWindow* w in [UIApplication sharedApplication].windows) {
-            if (w != gMenuWindow && !w.hidden) { [w makeKeyWindow]; break; }
+            if (w != gMenuWindow && w != gFloatWindow && !w.hidden) { [w makeKeyWindow]; break; }
         }
     });
 }
 
-static void install_gesture_on_view(UIView* view) {
-    if (!view) return;
-    for (UIGestureRecognizer* g in view.gestureRecognizers) {
-        if ([g isKindOfClass:[UITapGestureRecognizer class]]) {
-            UITapGestureRecognizer* t = (UITapGestureRecognizer*)g;
-            if (t.numberOfTapsRequired == 2 && t.numberOfTouchesRequired == 3) return;
-        }
-    }
-    UITapGestureRecognizer* tap = [[UITapGestureRecognizer alloc] initWithTarget:[NQSHGestureHandler shared] action:@selector(onSecretTap:)];
-    tap.numberOfTapsRequired = 2;
-    tap.numberOfTouchesRequired = 3;
-    tap.cancelsTouchesInView = NO;
-    tap.delaysTouchesBegan = NO;
-    tap.delaysTouchesEnded = NO;
-    [view addGestureRecognizer:tap];
-    LOG(@"3-finger double-tap recognizer installed on %@", NSStringFromClass([view class]));
+@interface NQSHFloatController : UIViewController
+@property (nonatomic, retain) UIButton* btn;
+@end
+@implementation NQSHFloatController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = self.view.bounds;
+    b.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [b setTitle:@"NQ" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    b.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.8];
+    b.layer.cornerRadius = 24;
+    b.layer.masksToBounds = YES;
+    b.layer.borderWidth = 1.5;
+    b.layer.borderColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:0.9].CGColor;
+    [b addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
+    UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPan:)];
+    [b addGestureRecognizer:pan];
+    self.btn = b;
+    [self.view addSubview:b];
 }
+- (void)toggleMenu {
+    if (gMenuVisible) hideMenu(); else showMenu();
+}
+- (void)onPan:(UIPanGestureRecognizer*)pan {
+    UIWindow* win = self.view.window;
+    if (!win) return;
+    CGPoint t = [pan translationInView:nil];
+    CGPoint c = win.center;
+    c.x += t.x; c.y += t.y;
+    CGSize sz = win.bounds.size;
+    CGRect screen = [UIScreen mainScreen].bounds;
+    c.x = MAX(sz.width / 2 + 4, MIN(screen.size.width - sz.width / 2 - 4, c.x));
+    c.y = MAX(sz.height / 2 + 30, MIN(screen.size.height - sz.height / 2 - 30, c.y));
+    win.center = c;
+    [pan setTranslation:CGPointZero inView:nil];
+}
+@end
 
-static void install_gesture_everywhere(void) {
-    UIApplication* app = [UIApplication sharedApplication];
-    UIWindow* kw = app.keyWindow;
-    if (!kw) {
-        for (UIWindow* w in app.windows) { if (!w.hidden && w != gMenuWindow) { kw = w; break; } }
-    }
-    if (kw && kw != gMenuWindow) {
-        install_gesture_on_view(kw);
-        if (kw.rootViewController && kw.rootViewController.view) install_gesture_on_view(kw.rootViewController.view);
-    }
+static void showFloatButton(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gFloatWindow) {
+            CGFloat sz = 48;
+            CGFloat topInset = 0;
+            if (@available(iOS 11.0, *)) {
+                UIWindow* kw = [UIApplication sharedApplication].keyWindow;
+                if (kw) topInset = kw.safeAreaInsets.top;
+            }
+            CGFloat y = topInset + 70;
+            if (y < 70) y = 70;
+            CGRect f = CGRectMake([UIScreen mainScreen].bounds.size.width - sz - 10, y, sz, sz);
+            gFloatWindow = (_NQSHFloatWindow*)create_overlay_window([_NQSHFloatWindow class], f, UIWindowLevelAlert + 19);
+            gFloatWindow.rootViewController = [[NQSHFloatController alloc] init];
+        }
+        gFloatWindow.hidden = NO;
+    });
 }
 
 static void setup_menu_hooks(void) {
     static BOOL once = NO;
     if (once) return;
     once = YES;
-    // Observe app active to attach the recognizer when the main window exists.
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* n) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            install_gesture_everywhere();
-        });
+        showFloatButton();
     }];
     [[NSNotificationCenter defaultCenter] addObserverForName:@"NQSHMenuShouldHide" object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification* n) {
         hideMenu();
     }];
-    // Also retry a few times after launch in case the window is not key yet.
+    // Retry a few times after launch in case the scene/window is not ready yet.
     for (int i = 0; i < 10; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.0 + i) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            install_gesture_everywhere();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((0.8 + i) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            showFloatButton();
         });
     }
 }
@@ -1220,5 +1245,6 @@ __attribute__((constructor)) static void nqsh_init(void) {
             LOG(@"ERROR: UnityFramework base not found; hooks not installed");
         }
         setup_menu_hooks();
+        showFloatButton();
     }
 }
