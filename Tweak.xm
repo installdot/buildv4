@@ -538,10 +538,34 @@ static BOOL add_item_to_patrol(int itemId, int count) {
 }
 
 static Il2CppClass* find_dropdata_class(void) {
+    ensure_images();
     if (!gAssemblyImage) return NULL;
     Il2CppClass* c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropModel.DropData");
+    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropModel.DropData");
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool.DropModel", "DropData");
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropData");
+    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropData");
+    if (!c) {
+        // brute-force across all loaded images for nested type name variants
+        const char* names[] = { "DropModel.DropData", "DropData" };
+        const char* nss[] = { "", "TableTool", "TableTool.DropModel" };
+        for (size_t i = 0; i < 3 && !c; i++) {
+            for (size_t j = 0; j < 2 && !c; j++) c = il2cpp_class_from_name(gAssemblyImage, nss[i], names[j]);
+        }
+    }
+    if (!c) {
+        if (!il2cpp_domain_get) resolve_il2cpp();
+        Il2CppDomain* dom = il2cpp_domain_get();
+        size_t n = 0; const Il2CppAssembly** asms = il2cpp_domain_get_assemblies(dom, &n);
+        for (size_t i = 0; i < n && !c; i++) {
+            Il2CppImage* img = il2cpp_assembly_get_image(asms[i]);
+            c = il2cpp_class_from_name(img, "", "DropModel.DropData");
+            if (!c) c = il2cpp_class_from_name(img, "TableTool", "DropModel.DropData");
+            if (!c) c = il2cpp_class_from_name(img, "TableTool.DropModel", "DropData");
+            if (!c) c = il2cpp_class_from_name(img, "", "DropData");
+        }
+    }
+    LOG(@"find_dropdata_class: %p", c);
     return c;
 }
 
