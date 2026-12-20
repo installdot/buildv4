@@ -219,6 +219,66 @@ static Il2CppObject* call_method(Il2CppObject* self, Il2CppClass* klass, const c
 // ---------------------------------------------------------------------------
 // Anti-cheat hooks
 // ---------------------------------------------------------------------------
+static void (*orig_reportCode)(int);
+static void (*orig_report)(int);
+static void (*orig_trigger)(void*, int);
+static void (*orig_checkAutoBan)(void*, int);
+static bool (*orig_checkCurrency)(int, int64_t, int64_t, int);
+static bool (*orig_validateCurrency)(void*, int64_t, int, int64_t, int, void*, void*);
+static void (*orig_battleTrigger)(int);
+static void (*orig_monopolyTrigger)(int);
+static void (*orig_seasonOnCheat)(void*, int, int, int);
+static void (*orig_seasonOnGuard)(void*, int);
+static void (*orig_checkDamage)(void*, void*, int64_t);
+static void (*orig_checkHeadshot)(float);
+static void (*orig_execCloudScript)(void*, void*, void*, void*);
+
+static void h_reportCode(int code) {
+    LOG(@"anti-cheat ReportCode(%d) blocked", code);
+}
+static void h_report(int signal) {
+    LOG(@"anti-cheat Report(%d) blocked", signal);
+}
+static void h_trigger(void* self, int code) {
+    LOG(@"anti-cheat TriggerCheatCode(%d) blocked", code);
+}
+static void h_checkAutoBan(void* self, int code) {
+    LOG(@"anti-cheat CheckAutoBan(%d) blocked", code);
+}
+static bool h_checkCurrency(int type, int64_t amount, int64_t balance, int code) {
+    return true;
+}
+static bool h_validateCurrency(void* self, int64_t amount, int type, int64_t balance, int code, void* name, void* ctx) {
+    return true;
+}
+static void h_battleTrigger(int code) {
+    LOG(@"anti-cheat BattleCheatGuard.Trigger(%d) blocked", code);
+}
+static void h_monopolyTrigger(int code) {
+    LOG(@"anti-cheat MonopolyCheatGuard.Trigger(%d) blocked", code);
+}
+static void h_seasonOnCheat(void* self, int feature, int signal, int code) {
+    LOG(@"anti-cheat SeasonLockGuard.OnCheatDetected blocked");
+}
+static void h_seasonOnGuard(void* self, int code) {
+    LOG(@"anti-cheat SeasonLockGuard.OnGuardSignal blocked");
+}
+static void h_checkDamage(void* source, void* target, int64_t dmg) {}
+static void h_checkHeadshot(float rate) {}
+static void h_execCloudScript(void* self, void* nameStr, void* params, void* callback) {
+    if (nameStr && il2cpp_string_chars && il2cpp_string_length) {
+        Il2CppString* s = (Il2CppString*)nameStr;
+        int32_t len = il2cpp_string_length(s);
+        uint16_t* ch = il2cpp_string_chars(s);
+        NSString* nm = [[NSString alloc] initWithCharacters:(const unichar*)ch length:(NSUInteger)len];
+        if ([nm isEqualToString:@"BanAccountSelf"]) {
+            LOG(@"ExecuteCloudScript(BanAccountSelf) blocked");
+            return;
+        }
+    }
+    if (orig_execCloudScript) orig_execCloudScript(self, nameStr, params, callback);
+}
+
 static void hook_anticheat(void) {
     void* reportCode = (void*)(gUnityBase + RVA_ANTICHEAT_REPORTCODE);
     void* report = (void*)(gUnityBase + RVA_ANTICHEAT_REPORT);
@@ -233,66 +293,6 @@ static void hook_anticheat(void) {
     void* checkDamage = (void*)(gUnityBase + RVA_ANTICHEAT_CHECK_DAMAGE);
     void* checkHeadshot = (void*)(gUnityBase + RVA_ANTICHEAT_CHECK_HEADSHOT);
     void* execCloudScript = (void*)(gUnityBase + RVA_PLAYFAB_EXEC_CLOUDSCRIPT);
-
-    static void (*orig_reportCode)(int);
-    static void (*orig_report)(int);
-    static void (*orig_trigger)(void*, int);
-    static void (*orig_checkAutoBan)(void*, int);
-    static bool (*orig_checkCurrency)(int, int64_t, int64_t, int);
-    static bool (*orig_validateCurrency)(void*, int64_t, int, int64_t, int, void*, void*);
-    static void (*orig_battleTrigger)(int);
-    static void (*orig_monopolyTrigger)(int);
-    static void (*orig_seasonOnCheat)(void*, int, int, int);
-    static void (*orig_seasonOnGuard)(void*, int);
-    static void (*orig_checkDamage)(void*, void*, int64_t);
-    static void (*orig_checkHeadshot)(float);
-    static void (*orig_execCloudScript)(void*, void*, void*, void*);
-
-    static void h_reportCode(int code) {
-        LOG(@"anti-cheat ReportCode(%d) blocked", code);
-    }
-    static void h_report(int signal) {
-        LOG(@"anti-cheat Report(%d) blocked", signal);
-    }
-    static void h_trigger(void* self, int code) {
-        LOG(@"anti-cheat TriggerCheatCode(%d) blocked", code);
-    }
-    static void h_checkAutoBan(void* self, int code) {
-        LOG(@"anti-cheat CheckAutoBan(%d) blocked", code);
-    }
-    static bool h_checkCurrency(int type, int64_t amount, int64_t balance, int code) {
-        return true;
-    }
-    static bool h_validateCurrency(void* self, int64_t amount, int type, int64_t balance, int code, void* name, void* ctx) {
-        return true;
-    }
-    static void h_battleTrigger(int code) {
-        LOG(@"anti-cheat BattleCheatGuard.Trigger(%d) blocked", code);
-    }
-    static void h_monopolyTrigger(int code) {
-        LOG(@"anti-cheat MonopolyCheatGuard.Trigger(%d) blocked", code);
-    }
-    static void h_seasonOnCheat(void* self, int feature, int signal, int code) {
-        LOG(@"anti-cheat SeasonLockGuard.OnCheatDetected blocked");
-    }
-    static void h_seasonOnGuard(void* self, int code) {
-        LOG(@"anti-cheat SeasonLockGuard.OnGuardSignal blocked");
-    }
-    static void h_checkDamage(void* source, void* target, int64_t dmg) {}
-    static void h_checkHeadshot(float rate) {}
-    static void h_execCloudScript(void* self, void* nameStr, void* params, void* callback) {
-        if (nameStr && il2cpp_string_chars && il2cpp_string_length) {
-            Il2CppString* s = (Il2CppString*)nameStr;
-            int32_t len = il2cpp_string_length(s);
-            uint16_t* ch = il2cpp_string_chars(s);
-            NSString* nm = [[NSString alloc] initWithCharacters:(const unichar*)ch length:(NSUInteger)len];
-            if ([nm isEqualToString:@"BanAccountSelf"]) {
-                LOG(@"ExecuteCloudScript(BanAccountSelf) blocked");
-                return;
-            }
-        }
-        if (orig_execCloudScript) orig_execCloudScript(self, nameStr, params, callback);
-    }
 
     MSHookFunction(reportCode, (void*)h_reportCode, (void**)&orig_reportCode);
     MSHookFunction(report, (void*)h_report, (void**)&orig_report);
