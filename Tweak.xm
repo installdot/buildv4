@@ -90,6 +90,9 @@ static void (*il2cpp_field_set_value)(Il2CppObject*, Il2CppField*, void*);
 static Il2CppArray* (*il2cpp_array_new)(Il2CppClass*, size_t);
 static Il2CppClass* (*il2cpp_class_get_element_class)(Il2CppClass*);
 static Il2CppObject* (*il2cpp_object_new)(Il2CppClass*);
+static size_t (*il2cpp_image_get_class_count)(const Il2CppImage*);
+static Il2CppClass* (*il2cpp_image_get_class)(const Il2CppImage*, size_t);
+static const char* (*il2cpp_class_get_namespace)(Il2CppClass*);
 
 static uintptr_t gUnityBase = 0;
 static Il2CppImage* gAssemblyImage = NULL;
@@ -154,6 +157,9 @@ static void resolve_il2cpp(void) {
     DLSYM_FN(il2cpp_array_new);
     DLSYM_FN(il2cpp_class_get_element_class);
     DLSYM_FN(il2cpp_object_new);
+    DLSYM_FN(il2cpp_image_get_class_count);
+    DLSYM_FN(il2cpp_image_get_class);
+    DLSYM_FN(il2cpp_class_get_namespace);
     LOG(@"il2cpp API resolved: domain_get=%p klass_from_name=%p runtime_invoke=%p",
         il2cpp_domain_get, il2cpp_class_from_name, il2cpp_runtime_invoke);
 }
@@ -567,8 +573,22 @@ static Il2CppClass* find_dropdata_class(void) {
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool.DropModel", "DropData");
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropData");
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropData");
+    if (!c && il2cpp_image_get_class_count && il2cpp_image_get_class) {
+        size_t cnt = il2cpp_image_get_class_count(gAssemblyImage);
+        LOG(@"find_dropdata_class: scanning %zu classes", cnt);
+        for (size_t i = 0; i < cnt && !c; i++) {
+            Il2CppClass* k = il2cpp_image_get_class(gAssemblyImage, i);
+            if (!k) continue;
+            const char* kn = il2cpp_class_get_name ? il2cpp_class_get_name(k) : NULL;
+            const char* ns = il2cpp_class_get_namespace ? il2cpp_class_get_namespace(k) : "";
+            if (!kn) continue;
+            if (strcmp(kn, "DropData") == 0 || strstr(kn, "DropData")) {
+                LOG(@"find_dropdata_class candidate: ns='%s' name='%s'", ns ? ns : "", kn);
+                if (strstr(kn, "DropModel.DropData") || strcmp(kn, "DropData") == 0) { c = k; break; }
+            }
+        }
+    }
     if (!c) {
-        // brute-force across all loaded images for nested type name variants
         const char* names[] = { "DropModel.DropData", "DropData" };
         const char* nss[] = { "", "TableTool", "TableTool.DropModel" };
         for (size_t i = 0; i < 3 && !c; i++) {
