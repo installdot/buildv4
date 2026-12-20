@@ -92,32 +92,40 @@ static Il2CppImage* gCoreImage = NULL;
 
 #define LOG(fmt, ...) NSLog((@"[NQSH] " fmt), ##__VA_ARGS__)
 
+// dlsym() returns void*; under Objective-C++ assigning void* to a function pointer is an error.
+// Cast explicitly to the exact function-pointer type of the destination variable.
+#if defined(__cplusplus)
+#define DLSYM_FN(fn) (fn = reinterpret_cast<decltype(fn)>(dlsym(RTLD_DEFAULT, #fn)))
+#else
+#define DLSYM_FN(fn) (fn = (__typeof__(fn))dlsym(RTLD_DEFAULT, #fn))
+#endif
+
 static void resolve_il2cpp(void) {
     if (il2cpp_domain_get) return;
-    il2cpp_domain_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-    il2cpp_domain_get_assemblies = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-    il2cpp_assembly_get_image = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-    il2cpp_class_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-    il2cpp_class_get_method_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-    il2cpp_runtime_invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
-    il2cpp_string_new = dlsym(RTLD_DEFAULT, "il2cpp_string_new");
-    il2cpp_object_unbox = dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
-    il2cpp_class_get_field_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
-    il2cpp_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
-    il2cpp_field_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
-    il2cpp_object_get_class = dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
-    il2cpp_class_get_type = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
-    il2cpp_type_get_object = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-    il2cpp_string_chars = dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
-    il2cpp_string_length = dlsym(RTLD_DEFAULT, "il2cpp_string_length");
-    il2cpp_class_get_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
-    il2cpp_image_get_name = dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
-    il2cpp_class_get_parent = dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
-    il2cpp_method_get_param = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param");
-    il2cpp_method_get_param_count = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
-    il2cpp_type_get_name = dlsym(RTLD_DEFAULT, "il2cpp_type_get_name");
-    il2cpp_array_length = dlsym(RTLD_DEFAULT, "il2cpp_array_length");
-    il2cpp_class_get_methods = dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
+    DLSYM_FN(il2cpp_domain_get);
+    DLSYM_FN(il2cpp_domain_get_assemblies);
+    DLSYM_FN(il2cpp_assembly_get_image);
+    DLSYM_FN(il2cpp_class_from_name);
+    DLSYM_FN(il2cpp_class_get_method_from_name);
+    DLSYM_FN(il2cpp_runtime_invoke);
+    DLSYM_FN(il2cpp_string_new);
+    DLSYM_FN(il2cpp_object_unbox);
+    DLSYM_FN(il2cpp_class_get_field_from_name);
+    DLSYM_FN(il2cpp_field_get_value_object);
+    DLSYM_FN(il2cpp_field_get_value);
+    DLSYM_FN(il2cpp_object_get_class);
+    DLSYM_FN(il2cpp_class_get_type);
+    DLSYM_FN(il2cpp_type_get_object);
+    DLSYM_FN(il2cpp_string_chars);
+    DLSYM_FN(il2cpp_string_length);
+    DLSYM_FN(il2cpp_class_get_name);
+    DLSYM_FN(il2cpp_image_get_name);
+    DLSYM_FN(il2cpp_class_get_parent);
+    DLSYM_FN(il2cpp_method_get_param);
+    DLSYM_FN(il2cpp_method_get_param_count);
+    DLSYM_FN(il2cpp_type_get_name);
+    DLSYM_FN(il2cpp_array_length);
+    DLSYM_FN(il2cpp_class_get_methods);
     LOG(@"il2cpp API resolved: domain_get=%p klass_from_name=%p runtime_invoke=%p",
         il2cpp_domain_get, il2cpp_class_from_name, il2cpp_runtime_invoke);
 }
@@ -163,7 +171,7 @@ static const char* (*il2cpp_method_get_name)(const Il2CppMethod*);
 static Il2CppMethod* find_method_typed(Il2CppClass* klass, const char* name, int argc, const char* paramContains) {
     if (!klass) return NULL;
     if (!paramContains) return il2cpp_class_get_method_from_name(klass, name, argc);
-    if (!il2cpp_method_get_name) il2cpp_method_get_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+    if (!il2cpp_method_get_name) DLSYM_FN(il2cpp_method_get_name);
     void* iter = NULL;
     Il2CppMethod* m;
     while ((m = (Il2CppMethod*)il2cpp_class_get_methods(klass, &iter))) {
