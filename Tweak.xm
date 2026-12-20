@@ -482,10 +482,14 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
 
 // --- items / grants ---------------------------------------------------------
 static BOOL add_item(int itemId, int count) {
+    if (itemId <= 0) return NO;
+    ensure_game_classes();
     Il2CppObject* save = getsave();
-    if (!save || !gDropModelClass) return NO;
-    NSString* s = [NSString stringWithFormat:@"3,%d,%d", itemId, count > 0 ? count : 1];
+    if (!save || !gDropModelClass || !gLocalSaveClass) { LOG(@"add_item: save/drop class null"); return NO; }
+    int cnt = count > 0 ? count : 1;
+    NSString* s = [NSString stringWithFormat:@"3,%d,%d", itemId, cnt];
     Il2CppString* is = istr(s);
+    if (!is) return NO;
     void* args[1] = { &is };
     Il2CppObject* drop = call_method(NULL, gDropModelClass, "GetDropData", 1, args, NULL);
     if (!drop) { LOG(@"GetDropData failed for %@", s); return NO; }
@@ -1171,15 +1175,15 @@ static NSString* runtime_item_name(int id) {
 @interface NQSHChooser : NSObject <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate>
 @property (nonatomic, retain) UIView* overlay;
 @property (nonatomic, retain) UITableView* table;
-@property (nonatomic, retain) NSArray* titles;      // display title lines
-@property (nonatomic, retain) NSArray* subtitles;   // detail line (category/rarity/etc)
-@property (nonatomic, retain) NSArray* searchKeys;  // lowercase search blob per row
-@property (nonatomic, retain) NSMutableArray* filtered; // indices after search
+@property (nonatomic, retain) NSArray* titles;
+@property (nonatomic, retain) NSArray* subtitles;
+@property (nonatomic, retain) NSArray* searchKeys;
+@property (nonatomic, retain) NSMutableArray* filtered;
 @property (nonatomic, retain) UISearchBar* search;
 @property (nonatomic, assign) BOOL searchable;
 @property (nonatomic, copy) void (^onPick)(NSInteger index);
-@property (nonatomic, retain) NSArray* rarityKeys;          // per-row rarity id string (e.g. "1".."7"), optional
-@property (nonatomic, retain) NSString* activeRarity;       // "all" or rarity id
+@property (nonatomic, retain) NSArray* rarityKeys;
+@property (nonatomic, retain) NSString* activeRarity;
 @property (nonatomic, retain) UIScrollView* rarityBar;
 @property (nonatomic, retain) NSMutableArray* rarityButtons;
 + (void)showInView:(UIView*)host title:(NSString*)title items:(NSArray*)items subtitles:(NSArray*)subs searchable:(BOOL)searchable onPick:(void (^)(NSInteger index))onPick;
@@ -1187,6 +1191,11 @@ static NSString* runtime_item_name(int id) {
 @end
 
 typedef struct { const char* name; const char* getter; int isLong; int kind; } NQSHCurrencyDef;
+
+enum {
+    SK_EXP = 100, SK_LEVEL = 101, SK_REBORN = 102, SK_SCORE = 103,
+    SK_CHIPBOX_NORMAL = 104, SK_CHIPBOX_EPIC = 105, SK_PENDING_RANDOM_CHEST = 106
+};
 
 @interface NQSHMenuController : UIViewController <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
 @property (nonatomic, retain) UITableView* table;
@@ -1201,8 +1210,9 @@ typedef struct { const char* name; const char* getter; int isLong; int kind; } N
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail;
 - (void)showItemStatsEditor:(int)itemId name:(NSString*)name isGem:(BOOL)isGem;
 - (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem;
-- (void)applyItemStats:(int)itemId isGem:(BOOL)isGem level:(int)level count:(int)count lineID:(int)lineID;
-- (void)applyGearLines:(int)itemId count:(int)count lineIDs:(int*)lineIDs rolls:(int*)rolls;
+- (Il2CppObject*)findLatestEquip:(int)itemId isGem:(BOOL)isGem eqData:(Il2CppObject*)eqData;
+- (void)applyEquipLevel:(int)itemId level:(int)level;
+- (void)applyGemLine:(int)itemId lineID:(int)lineID;
 - (void)promptManualItem;
 - (void)chooseTitle;
 - (void)chooseGrantsKind:(int)type;
@@ -1360,11 +1370,6 @@ typedef struct { const char* name; const char* getter; int isLong; int kind; } N
 }
 @end
 
-// kind == CK_* uses set_currency_abs; kind >= 100 uses special setters.
-enum {
-    SK_EXP = 100, SK_LEVEL = 101, SK_REBORN = 102, SK_SCORE = 103,
-    SK_CHIPBOX_NORMAL = 104, SK_CHIPBOX_EPIC = 105, SK_PENDING_RANDOM_CHEST = 106
-};
 static const NQSHCurrencyDef kCurrencies[] = {
     { "Bạc", "GetGold", 1, CK_GOLD_LONG },
     { "Vàng", "GetDiamond", 1, CK_DIAMOND_LONG },
@@ -1390,7 +1395,6 @@ static const NQSHCurrencyDef kCurrencies[] = {
 };
 static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0]));
 
-
 static NSArray* catalog_lines(NSString* blob) {
     NSMutableArray* out = [NSMutableArray array];
     NSArray* lines = [blob componentsSeparatedByString:@"\n"];
@@ -1404,7 +1408,6 @@ static NSArray* catalog_lines(NSString* blob) {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.98];
     self.sections = [NSMutableArray array];
-
     UIView* header = [[UIView alloc] init];
     header.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:header];
@@ -1430,7 +1433,6 @@ static NSArray* catalog_lines(NSString* blob) {
         [closeBtn.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-14],
         [closeBtn.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
     ]];
-
     self.status = [[UILabel alloc] init];
     self.status.text = @"Sẵn sàng";
     self.status.numberOfLines = 0;
@@ -1438,7 +1440,6 @@ static NSArray* catalog_lines(NSString* blob) {
     self.status.textColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.45 alpha:1.0];
     self.status.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.status];
-
     self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleGrouped];
     self.table.translatesAutoresizingMaskIntoConstraints = NO;
     self.table.backgroundColor = [UIColor clearColor];
@@ -1447,7 +1448,6 @@ static NSArray* catalog_lines(NSString* blob) {
     self.table.separatorColor = [UIColor colorWithWhite:0.22 alpha:1];
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:self.table];
-
     [NSLayoutConstraint activateConstraints:@[
         [self.status.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:2],
         [self.status.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
@@ -1459,22 +1459,18 @@ static NSArray* catalog_lines(NSString* blob) {
     ]];
     [self buildSections];
 }
-
 - (void)closeMenu { [[NSNotificationCenter defaultCenter] postNotificationName:@"NQSHMenuShouldHide" object:nil]; }
 - (NSDictionary*)row:(NSString*)kind title:(NSString*)title detail:(NSString*)detail { return @{@"kind": kind, @"title": title, @"detail": detail ?: @""}; }
 - (void)addSection:(NSString*)title rows:(NSArray*)rows { [self.sections addObject:@{@"title": title, @"rows": rows}]; }
-
 - (void)buildSections {
     NSMutableArray* rows = [NSMutableArray array];
     [rows addObject:[self row:@"currency" title:@"Edit Current" detail:@"Chọn loại tiền tệ → nhập số tuyệt đối"]];
     [rows addObject:[self row:@"currency_all" title:@"Edit tất cả tiền tệ" detail:@"Nhập số cho từng loại trong 1 bảng"]];
     [self addSection:@"TIỀN TỆ" rows:rows];
-
     rows = [NSMutableArray array];
     [rows addObject:[self row:@"item" title:@"Thêm Item / Equip / Linh Vật" detail:@"Tìm kiếm trong 346 mục (tên, ID, rarity)"]];
     [rows addObject:[self row:@"item_id" title:@"Nhập ID thủ công" detail:@"Nhập ID + số lượng"]];
     [self addSection:@"VẬT PHẨM" rows:rows];
-
     rows = [NSMutableArray array];
     [rows addObject:[self row:@"grant_title" title:@"Danh hiệu (Title)" detail:@"Chọn ID → nhập số lần"]];
     [rows addObject:[self row:@"grant_frame" title:@"Khung hồ sơ (Frame)" detail:@"Chọn ID → nhập số lần"]];
@@ -1482,12 +1478,10 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"grant_card" title:@"Thẻ (Card)" detail:@"Nhập ID → số lượng"]];
     [rows addObject:[self row:@"level" title:@"Main Level" detail:@"Nhập cấp tài khoản"]];
     [self addSection:@"GRANT" rows:rows];
-
     rows = [NSMutableArray array];
     [rows addObject:[self row:@"save" title:@"Lưu local + Upload server" detail:@"Touch meta + SetUserDataToServer"]];
     [self addSection:@"LƯU & SYNC" rows:rows];
 }
-
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tv { return (NSInteger)self.sections.count; }
 - (NSInteger)tableView:(UITableView*)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger)[self.sections[s][@"rows"] count]; }
 - (NSString*)tableView:(UITableView*)tv titleForHeaderInSection:(NSInteger)s { return self.sections[s][@"title"]; }
@@ -1526,7 +1520,7 @@ static NSArray* catalog_lines(NSString* blob) {
     else if ([kind isEqualToString:@"save"]) [self saveAndUpload];
 }
 
-#pragma mark - Number input sheet (no sliders)
+#pragma mark - Number input sheet
 
 - (void)showNumberSheet:(NSString*)title subtitle:(NSString*)subtitle initial:(NSString*)initial applyTitle:(NSString*)applyTitle onApply:(void (^)(NSString* text))onApply {
     UIView* ov = [[UIView alloc] initWithFrame:self.view.bounds];
@@ -1598,7 +1592,6 @@ static NSArray* catalog_lines(NSString* blob) {
     }
     return get_currency(save, [NSString stringWithUTF8String:def.getter], def.isLong ? YES : NO);
 }
-
 - (void)applyCurrency:(NQSHCurrencyDef)def target:(int64_t)target save:(Il2CppObject*)save {
     if (!save) return;
     int kind = def.kind;
@@ -1609,24 +1602,19 @@ static NSArray* catalog_lines(NSString* blob) {
     switch (kind) {
         case SK_EXP: {
             int32_t t = (int32_t)(target > 2147483647LL ? 2147483647LL : target);
-            void* a[1] = { &t };
-            call_method(save, gLocalSaveClass, "SetExp", 1, a, NULL);
-            break;
+            void* a[1] = { &t }; call_method(save, gLocalSaveClass, "SetExp", 1, a, NULL); break;
         }
         case SK_LEVEL: {
             int32_t t = (int32_t)target; void* a[1] = { &t };
-            call_method(save, gLocalSaveClass, "SetLevel", 1, a, NULL);
-            break;
+            call_method(save, gLocalSaveClass, "SetLevel", 1, a, NULL); break;
         }
         case SK_REBORN: {
             int32_t t = (int32_t)target; void* a[1] = { &t };
-            call_method(save, gLocalSaveClass, "UserInfo_SetRebornCount", 1, a, NULL);
-            break;
+            call_method(save, gLocalSaveClass, "UserInfo_SetRebornCount", 1, a, NULL); break;
         }
         case SK_SCORE: {
             int32_t t = (int32_t)target; void* a[1] = { &t };
-            call_method(save, gLocalSaveClass, "UserInfo_SetBestScore", 1, a, NULL);
-            break;
+            call_method(save, gLocalSaveClass, "UserInfo_SetBestScore", 1, a, NULL); break;
         }
         case SK_CHIPBOX_NORMAL:
         case SK_CHIPBOX_EPIC: {
@@ -1634,19 +1622,16 @@ static NSArray* catalog_lines(NSString* blob) {
             int64_t cur = [self readCurrency:def save:save];
             int32_t delta = (int32_t)(target - cur);
             void* a[2] = { &type, &delta };
-            call_method(save, gLocalSaveClass, "Modify_KeyChipBoxCount", 2, a, NULL);
-            break;
+            call_method(save, gLocalSaveClass, "Modify_KeyChipBoxCount", 2, a, NULL); break;
         }
         case SK_PENDING_RANDOM_CHEST: {
             int32_t cur = (int32_t)[self readCurrency:def save:save];
             int32_t delta = (int32_t)(target - cur);
             void* a[1] = { &delta };
-            call_method(save, gLocalSaveClass, "Modify_PendingRandomChest", 1, a, NULL);
-            break;
+            call_method(save, gLocalSaveClass, "Modify_PendingRandomChest", 1, a, NULL); break;
         }
     }
 }
-
 - (void)chooseCurrency {
     ensure_game_classes();
     Il2CppObject* save = getsave();
@@ -1661,7 +1646,6 @@ static NSArray* catalog_lines(NSString* blob) {
         [self editCurrencyAtIndex:idx];
     }];
 }
-
 - (void)editCurrencyAtIndex:(NSInteger)idx {
     if (idx < 0 || idx >= kCurrencyCount) return;
     ensure_game_classes();
@@ -1671,17 +1655,13 @@ static NSArray* catalog_lines(NSString* blob) {
     int64_t cur = [self readCurrency:def save:save];
     NSString* subtitle = [NSString stringWithFormat:@"Hiện tại: %lld", cur];
     [self showNumberSheet:[NSString stringWithUTF8String:def.name] subtitle:subtitle initial:[NSString stringWithFormat:@"%lld", cur] applyTitle:@"Áp dụng" onApply:^(NSString* text) {
-        int64_t v = [text longLongValue];
-        if (v < 0) v = 0;
+        int64_t v = [text longLongValue]; if (v < 0) v = 0;
         ensure_game_classes();
-        Il2CppObject* s2 = getsave();
-        if (!s2) return;
+        Il2CppObject* s2 = getsave(); if (!s2) return;
         [self applyCurrency:def target:v save:s2];
         [self toast:[NSString stringWithFormat:@"Đã set %@ = %lld", [NSString stringWithUTF8String:def.name], v]];
     }];
 }
-
-// Multi-row edit for all currencies in one screen.
 - (void)chooseAllCurrencyInput {
     ensure_game_classes();
     Il2CppObject* save = getsave();
@@ -1693,35 +1673,27 @@ static NSArray* catalog_lines(NSString* blob) {
     h.text = @"EDIT TẤT CẢ TIỀN TỆ"; h.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
     h.font = [UIFont boldSystemFontOfSize:17]; [ov addSubview:h];
     UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(ov.bounds.size.width - 80, top, 70, 32); [close setTitle:@"Đóng" forState:UIControlStateNormal];
-    [ov addSubview:close];
+    close.frame = CGRectMake(ov.bounds.size.width - 80, top, 70, 32); [close setTitle:@"Đóng" forState:UIControlStateNormal]; [ov addSubview:close];
     UIScrollView* scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, top + 38, ov.bounds.size.width, ov.bounds.size.height - top - 42)];
-    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    scroll.alwaysBounceVertical = YES;
-    [ov addSubview:scroll];
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag; scroll.alwaysBounceVertical = YES; [ov addSubview:scroll];
     CGFloat y = 4;
     for (int i = 0; i < kCurrencyCount; i++) {
         NQSHCurrencyDef def = kCurrencies[i];
         UILabel* l = [[UILabel alloc] initWithFrame:CGRectMake(14, y, 190, 34)];
-        l.text = [NSString stringWithUTF8String:def.name]; l.textColor = [UIColor whiteColor]; l.font = [UIFont systemFontOfSize:13];
-        [scroll addSubview:l];
+        l.text = [NSString stringWithUTF8String:def.name]; l.textColor = [UIColor whiteColor]; l.font = [UIFont systemFontOfSize:13]; [scroll addSubview:l];
         UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(206, y, ov.bounds.size.width - 220, 34)];
         tf.text = [NSString stringWithFormat:@"%lld", [self readCurrency:def save:save]];
         tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation; tf.autocorrectionType = UITextAutocorrectionTypeNo;
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
         tf.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1]; tf.textColor = [UIColor whiteColor];
         tf.font = [UIFont systemFontOfSize:14]; tf.borderStyle = UITextBorderStyleRoundedRect;
-        tf.tag = 2000 + i;
-        [scroll addSubview:tf];
-        y += 40;
+        tf.tag = 2000 + i; [scroll addSubview:tf]; y += 40;
     }
     UIButton* apply = [UIButton buttonWithType:UIButtonTypeSystem];
     apply.frame = CGRectMake(14, y + 6, ov.bounds.size.width - 28, 42);
     apply.backgroundColor = [UIColor colorWithRed:0.2 green:0.55 blue:0.95 alpha:1]; apply.layer.cornerRadius = 8;
     [apply setTitle:@"Áp dụng tất cả" forState:UIControlStateNormal]; [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [scroll addSubview:apply];
-    y += 58;
-    scroll.contentSize = CGSizeMake(ov.bounds.size.width, y);
+    [scroll addSubview:apply]; y += 58; scroll.contentSize = CGSizeMake(ov.bounds.size.width, y);
     NQSHChooser* ch = [[NQSHChooser alloc] init]; ch.overlay = ov;
     [self.view addSubview:ov];
     objc_setAssociatedObject(self.view, "nqsh_input_ctx", ch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1733,7 +1705,7 @@ static NSArray* catalog_lines(NSString* blob) {
             UITextField* tf = (UITextField*)[scroll viewWithTag:2000 + i];
             if (!tf) continue;
             NSString* txt = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-            if (txt.length == 0) continue; // empty field = skip
+            if (txt.length == 0) continue;
             int64_t v = [txt longLongValue]; if (v < 0) v = 0;
             [self applyCurrency:kCurrencies[i] target:v save:s2];
         }
@@ -1750,17 +1722,14 @@ static NSArray* catalog_lines(NSString* blob) {
 #pragma mark - Items
 
 - (void)chooseItem {
-    // 3-tab chooser: ITEM (materials/fragments/scrolls), EQUIP (gear), LINH VẬT (gems/chips)
-    NSArray* tabNames = @[@"ITEM", @"EQUIP", @"LINH VẬT"];
-    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:@"Thêm vật phẩm" message:@"Chọn loại" preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:tabNames[0] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [self chooseItemTab:2]; }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:tabNames[1] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [self chooseItemTab:0]; }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:tabNames[2] style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) { [self chooseItemTab:1]; }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:sheet animated:YES completion:nil];
+    NSArray* tabs = @[@"ITEM", @"EQUIP", @"LINH VẬT"];
+    NSArray* subs = @[@"Mảnh, bản vẽ, nguyên liệu, quặng", @"Trang bị: vũ khí, giáp, mũ, giày, nhẫn, ấn", @"Linh vật (gem/chip)"];
+    [NQSHChooser showInView:self.view title:@"THÊM VẬT PHẨM" items:tabs subtitles:subs searchable:NO onPick:^(NSInteger idx) {
+        if (idx == 0) [self chooseItemTab:2];
+        else if (idx == 1) [self chooseItemTab:0];
+        else [self chooseItemTab:1];
+    }];
 }
-
-// tab: 0 = EQUIP (PropType 0), 1 = LINH VẬT (PropType 11), 2 = ITEM (all others)
 - (void)chooseItemTab:(NSInteger)tab {
     load_catalog_blobs();
     NSMutableArray* titles = [NSMutableArray array];
@@ -1794,209 +1763,12 @@ static NSArray* catalog_lines(NSString* blob) {
     }];
 }
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail {
-    const NQSHItemRow* r = catalog_item(itemId);
-    BOOL editable = (r && (r->pt == 0 || r->pt == 11));
     [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Thêm vào kho" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         add_item(itemId, cnt);
         [self toast:[NSString stringWithFormat:@"Đã thêm %@ x%d", name, cnt]];
-        if (editable) {
-            [self showItemStatsEditor:itemId name:name isGem:(r->pt == 11)];
-        }
     }];
 }
-
-// After add: allow editing stats of the newly added equip/gem (Level, LineID, gear lines + rolls).
-- (void)showItemStatsEditor:(int)itemId name:(NSString*)name isGem:(BOOL)isGem {
-    const NQSHItemRow* r = catalog_item(itemId);
-    NSString* attrTxt = (r && r->attr && r->attr[0]) ? [NSString stringWithUTF8String:r->attr] : @"";
-    NSString* sub = [NSString stringWithFormat:@"%@%@", r ? (isGem ? @"Linh Vật" : @"Equip") : @"",
-                     attrTxt.length ? [NSString stringWithFormat:@" • %@", attrTxt] : @""];
-    if (r && r->attrUp && r->attrUp[0] && strcmp(r->attrUp, "0") != 0) {
-        sub = [sub stringByAppendingFormat:@" • Up: %@", [NSString stringWithUTF8String:r->attrUp]];
-    }
-    int numLines = (r && r->line > 0 && r->line <= 5) ? r->line : (isGem ? 1 : 0);
-    [self showStatsSheetWithItemId:itemId name:name subtitle:sub numLines:numLines isGem:isGem];
-}
-
-- (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem {
-    UIView* ov = [[UIView alloc] initWithFrame:self.view.bounds];
-    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
-    UIScrollView* scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 60, ov.bounds.size.width, ov.bounds.size.height - 80)];
-    scroll.alwaysBounceVertical = YES;
-    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    [ov addSubview:scroll];
-    UILabel* h = [[UILabel alloc] initWithFrame:CGRectMake(16, 8, ov.bounds.size.width - 90, 28)];
-    h.text = [NSString stringWithFormat:@"CHỈNH STATS — %@", name]; h.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
-    h.font = [UIFont boldSystemFontOfSize:14]; [scroll addSubview:h];
-    UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(ov.bounds.size.width - 76, 4, 68, 32); [close setTitle:@"Đóng" forState:UIControlStateNormal]; [scroll addSubview:close];
-    UILabel* subL = [[UILabel alloc] initWithFrame:CGRectMake(16, 36, ov.bounds.size.width - 32, 20)];
-    subL.text = subtitle; subL.textColor = [UIColor colorWithWhite:0.7 alpha:1]; subL.font = [UIFont systemFontOfSize:11]; [scroll addSubview:subL];
-    CGFloat y = 62;
-    NSMutableArray* fields = [NSMutableArray array];
-    NSArray* labels = isGem ? @[@"Level", @"LineID"] : @[@"Level", @"Count", @"LineID"];
-    for (NSUInteger i = 0; i < labels.count; i++) {
-        UILabel* l = [[UILabel alloc] initWithFrame:CGRectMake(14, y, 95, 32)];
-        l.text = labels[i]; l.textColor = [UIColor whiteColor]; l.font = [UIFont systemFontOfSize:13]; [scroll addSubview:l];
-        UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(114, y, ov.bounds.size.width - 128, 32)];
-        tf.placeholder = @"0"; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-        tf.autocorrectionType = UITextAutocorrectionTypeNo; tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1]; tf.textColor = [UIColor whiteColor];
-        tf.font = [UIFont systemFontOfSize:13]; tf.borderStyle = UITextBorderStyleRoundedRect;
-        tf.text = (i == 0) ? @"1" : @"0";
-        [scroll addSubview:tf]; [fields addObject:tf];
-        y += 38;
-    }
-    if (!isGem && numLines > 0) {
-        for (int li = 0; li < numLines && li < 5; li++) {
-            UILabel* ll = [[UILabel alloc] initWithFrame:CGRectMake(14, y, 95, 30)];
-            ll.text = [NSString stringWithFormat:@"Line %d (ID/Roll)", li + 1]; ll.textColor = [UIColor colorWithWhite:0.85 alpha:1]; ll.font = [UIFont systemFontOfSize:11]; [scroll addSubview:ll];
-            UITextField* idf = [[UITextField alloc] initWithFrame:CGRectMake(114, y, 88, 30)];
-            idf.placeholder = @"LineID"; idf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-            idf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1]; idf.textColor = [UIColor whiteColor]; idf.font = [UIFont systemFontOfSize:12]; idf.borderStyle = UITextBorderStyleRoundedRect;
-            idf.tag = 3000 + li * 2;
-            UITextField* rf = [[UITextField alloc] initWithFrame:CGRectMake(208, y, ov.bounds.size.width - 222, 30)];
-            rf.placeholder = @"Roll"; rf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-            rf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1]; rf.textColor = [UIColor whiteColor]; rf.font = [UIFont systemFontOfSize:12]; rf.borderStyle = UITextBorderStyleRoundedRect;
-            rf.tag = 3001 + li * 2;
-            [scroll addSubview:idf]; [scroll addSubview:rf];
-            [fields addObject:idf]; [fields addObject:rf];
-            y += 36;
-        }
-    }
-    UIButton* apply = [UIButton buttonWithType:UIButtonTypeSystem];
-    apply.frame = CGRectMake(14, y + 8, ov.bounds.size.width - 28, 42);
-    apply.backgroundColor = [UIColor colorWithRed:0.2 green:0.55 blue:0.95 alpha:1]; apply.layer.cornerRadius = 8;
-    [apply setTitle:@"Áp dụng stats" forState:UIControlStateNormal]; [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [scroll addSubview:apply];
-    y += 58;
-    scroll.contentSize = CGSizeMake(ov.bounds.size.width, y);
-    NQSHChooser* ctx = [[NQSHChooser alloc] init]; ctx.overlay = ov;
-    [self.view addSubview:ov];
-    objc_setAssociatedObject(self.view, "nqsh_input_ctx", ctx, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NQSHBlockHolder* applyH = [[NQSHBlockHolder alloc] init];
-    applyH.block = ^{
-        int level = [((UITextField*)fields[0]).text intValue];
-        int count = isGem ? 1 : [((UITextField*)fields[1]).text intValue];
-        int lineID = isGem ? [((UITextField*)fields[1]).text intValue] : [((UITextField*)fields[2]).text intValue];
-        [self applyItemStats:itemId isGem:isGem level:level<1?1:level count:count<1?1:count lineID:lineID];
-        if (!isGem && numLines > 0) {
-            int n = numLines > 5 ? 5 : numLines;
-            int lids[5] = {0,0,0,0,0}; int rolls[5] = {0,0,0,0,0};
-            for (int li = 0; li < n; li++) {
-                UITextField* idf = (UITextField*)[scroll viewWithTag:3000 + li * 2];
-                UITextField* rf = (UITextField*)[scroll viewWithTag:3001 + li * 2];
-                lids[li] = idf ? [idf.text intValue] : 0;
-                rolls[li] = rf ? [rf.text intValue] : 0;
-            }
-            [self applyGearLines:itemId count:n lineIDs:lids rolls:rolls];
-        }
-        [ov removeFromSuperview];
-        [self toast:[NSString stringWithFormat:@"Đã cập nhật stats cho %d", itemId]];
-    };
-    objc_setAssociatedObject(apply, "nqsh_block", applyH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [apply addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    NQSHBlockHolder* closeH = [[NQSHBlockHolder alloc] init];
-    closeH.block = ^{ [ov removeFromSuperview]; };
-    objc_setAssociatedObject(close, "nqsh_block", closeH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [close addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-}
-
-- (void)applyItemStats:(int)itemId isGem:(BOOL)isGem level:(int)level count:(int)count lineID:(int)lineID {
-    ensure_game_classes();
-    Il2CppObject* save = getsave(); if (!save) return;
-    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-    if (!eqData) { LOG(@"applyItemStats: GetEquips null"); return; }
-    Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
-    const char* listMethod = isGem ? "GetHaveChips" : "GetHaveEquips";
-    uint8_t noWear = 0; void* la[1] = { &noWear };
-    Il2CppObject* list = call_method(eqData, eqClass, listMethod, 1, la, NULL);
-    if (!list) { LOG(@"applyItemStats: list null"); return; }
-    void* itemsArr = *(void**)((uint8_t*)list + 0x10);
-    int32_t size = *(int32_t*)((uint8_t*)list + 0x18);
-    if (!itemsArr || size <= 0) return;
-    void* vec = *(void**)((uint8_t*)itemsArr + 0x20);
-    Il2CppObject* target = NULL;
-    for (int32_t i = size - 1; i >= 0; i--) {
-        Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
-        if (!o) continue;
-        int32_t eid = 0; Il2CppField* f = il2cpp_class_get_field_from_name(il2cpp_object_get_class(o), "EquipID");
-        if (f) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) { target = o; break; } }
-    }
-    if (!target) { LOG(@"applyItemStats: no EquipOne for %d", itemId); return; }
-    Il2CppClass* tcls = il2cpp_object_get_class(target);
-    il2cpp_field_set_value(target, il2cpp_class_get_field_from_name(tcls, "Level"), &level);
-    if (!isGem) il2cpp_field_set_value(target, il2cpp_class_get_field_from_name(tcls, "Count"), &count);
-    if (isGem && lineID > 0) {
-        // Set LineID as a plain int is wrong (ObscuredInt); we write raw ObscuredInt fields: key random, hidden = value ^ key.
-        Il2CppField* lf = il2cpp_class_get_field_from_name(tcls, "LineID");
-        if (lf) {
-            uint8_t* base = (uint8_t*)target;
-            // find field offset by searching for LineID offset is 0x38 from dump; write raw struct values.
-            int32_t key = 0x5A5A5A5A;
-            int32_t hidden = lineID ^ key;
-            int32_t fake = lineID;
-            uint8_t active = 1, inited = 1;
-            memcpy(base + 0x38, &key, 4);
-            memcpy(base + 0x3C, &hidden, 4);
-            memcpy(base + 0x40, &fake, 4);
-            memcpy(base + 0x44, &active, 1);
-            memcpy(base + 0x45, &inited, 1);
-        }
-    }
-    call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
-    LOG(@"applyItemStats: updated %d level=%d", itemId, level);
-}
-
-- (void)applyGearLines:(int)itemId count:(int)count lineIDs:(int*)lineIDs rolls:(int*)rolls {
-    ensure_game_classes();
-    Il2CppObject* save = getsave(); if (!save) return;
-    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-    if (!eqData) return;
-    Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
-    uint8_t noWear = 0; void* la[1] = { &noWear };
-    Il2CppObject* list = call_method(eqData, eqClass, "GetHaveEquips", 1, la, NULL);
-    if (!list) return;
-    void* itemsArr = *(void**)((uint8_t*)list + 0x10);
-    int32_t size = *(int32_t*)((uint8_t*)list + 0x18);
-    if (!itemsArr || size <= 0) return;
-    void* vec = *(void**)((uint8_t*)itemsArr + 0x20);
-    Il2CppObject* target = NULL;
-    for (int32_t i = size - 1; i >= 0; i--) {
-        Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
-        if (!o) continue;
-        int32_t eid = 0; Il2CppField* f = il2cpp_class_get_field_from_name(il2cpp_object_get_class(o), "EquipID");
-        if (f) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) { target = o; break; } }
-    }
-    if (!target) { LOG(@"applyGearLines: no EquipOne for %d", itemId); return; }
-    Il2CppClass* tcls = il2cpp_object_get_class(target);
-    // For now set GearLineRolls/IDs only if arrays exist and same length; otherwise attempt to write via rolling fallback.
-    Il2CppField* idsF = il2cpp_class_get_field_from_name(tcls, "GearLineIDs");
-    Il2CppField* rollsF = il2cpp_class_get_field_from_name(tcls, "GearLineRolls");
-    Il2CppObject* idsArr = idsF ? il2cpp_field_get_value_object(idsF, target) : NULL;
-    Il2CppObject* rollsArr = rollsF ? il2cpp_field_get_value_object(rollsF, target) : NULL;
-    int32_t n = 0;
-    if (idsArr) n = (int32_t)il2cpp_array_length((Il2CppArray*)idsArr);
-    if (n > 0 && rollsArr) {
-        int lim = count < n ? count : n;
-        uint8_t* idsBase = (uint8_t*)idsArr + 0x20;   // array data offset for Il2CppArray (obj 16 + bounds 8 + max_length 4 -> align 32? use 0x20 per earlier list code)
-        uint8_t* rollsBase = (uint8_t*)rollsArr + 0x20;
-        for (int i = 0; i < lim; i++) {
-            int32_t key = 0x5A5A5A00 + i;
-            int32_t idv = lineIDs[i] ^ key, rolv = rolls[i] ^ key;
-            int32_t fake1 = lineIDs[i], fake2 = rolls[i];
-            uint8_t active = 1, inited = 1;
-            memcpy(idsBase + i * 16, &key, 4); memcpy(idsBase + i * 16 + 4, &idv, 4); memcpy(idsBase + i * 16 + 8, &fake1, 4);
-            memcpy(idsBase + i * 16 + 12, &active, 1); memcpy(idsBase + i * 16 + 13, &inited, 1);
-            memcpy(rollsBase + i * 16, &key, 4); memcpy(rollsBase + i * 16 + 4, &rolv, 4); memcpy(rollsBase + i * 16 + 8, &fake2, 4);
-            memcpy(rollsBase + i * 16 + 12, &active, 1); memcpy(rollsBase + i * 16 + 13, &inited, 1);
-        }
-        call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
-        LOG(@"applyGearLines: updated %d lines=%d", itemId, lim);
-    }
-}
-
 - (void)promptManualItem {
     UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Thêm item theo ID" message:@"Nhập ID (ConfigEquipStat)" preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"ID"; tf.keyboardType = UIKeyboardTypeNumberPad; }];
@@ -2009,13 +1781,116 @@ static NSArray* catalog_lines(NSString* blob) {
         add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
         [self toast:[NSString stringWithFormat:@"Đã thêm %d x%d (%@)", iid, cnt, nm ?: @"?"]];
-        const NQSHItemRow* r = catalog_item(iid);
-        if (r && (r->pt == 0 || r->pt == 11)) [self showItemStatsEditor:iid name:nm ?: [NSString stringWithFormat:@"%d", iid] isGem:(r->pt == 11)];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-#pragma mark - Grants (text input, show rarity/detail)
+#pragma mark - Stats editor (safe ObscuredInt via op_Implicit only)
+
+- (Il2CppObject*)findLatestEquip:(int)itemId isGem:(BOOL)isGem eqData:(Il2CppObject*)eqData {
+    if (!eqData) return NULL;
+    Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
+    const char* listMethod = isGem ? "GetHaveChips" : "GetHaveEquips";
+    uint8_t noWear = 0; void* la[1] = { &noWear };
+    Il2CppObject* list = call_method(eqData, eqClass, listMethod, 1, la, NULL);
+    if (!list) return NULL;
+    void* itemsArr = *(void**)((uint8_t*)list + 0x10);
+    int32_t size = *(int32_t*)((uint8_t*)list + 0x18);
+    if (!itemsArr || size <= 0) return NULL;
+    void* vec = *(void**)((uint8_t*)itemsArr + 0x20);
+    for (int32_t i = size - 1; i >= 0; i--) {
+        Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
+        if (!o) continue;
+        int32_t eid = 0; Il2CppField* f = il2cpp_class_get_field_from_name(il2cpp_object_get_class(o), "EquipID");
+        if (f && il2cpp_field_get_value) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) return o; }
+    }
+    return NULL;
+}
+- (void)applyEquipLevel:(int)itemId level:(int)level {
+    ensure_game_classes();
+    Il2CppObject* save = getsave(); if (!save) return;
+    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
+    Il2CppObject* target = [self findLatestEquip:itemId isGem:NO eqData:eqData];
+    if (!target) { LOG(@"applyEquipLevel: no EquipOne for %d", itemId); return; }
+    Il2CppClass* tcls = il2cpp_object_get_class(target);
+    il2cpp_field_set_value(target, il2cpp_class_get_field_from_name(tcls, "Level"), &level);
+    call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
+    LOG(@"applyEquipLevel: %d -> %d", itemId, level);
+}
+- (void)applyGemLine:(int)itemId lineID:(int)lineID {
+    ensure_game_classes();
+    Il2CppObject* save = getsave(); if (!save) return;
+    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
+    Il2CppObject* target = [self findLatestEquip:itemId isGem:YES eqData:eqData];
+    if (!target) { LOG(@"applyGemLine: no EquipOne for %d", itemId); return; }
+    Il2CppClass* tcls = il2cpp_object_get_class(target);
+    Il2CppField* lf = il2cpp_class_get_field_from_name(tcls, "LineID");
+    Il2CppClass* obs = find_class_any("CodeStage.AntiCheat.ObscuredTypes", "ObscuredInt");
+    if (lf && obs && il2cpp_field_set_value) {
+        Il2CppMethod* m = find_method_typed(obs, "op_Implicit", 1, "Int32");
+        if (m) {
+            int32_t v = lineID; void* a[1] = { &v }; Il2CppObject* exc = NULL;
+            Il2CppObject* boxed = il2cpp_runtime_invoke(m, NULL, a, &exc);
+            if (boxed) { void* raw = il2cpp_object_unbox(boxed); if (raw) il2cpp_field_set_value(target, lf, raw); }
+        }
+    }
+    call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
+    LOG(@"applyGemLine: %d line=%d", itemId, lineID);
+}
+- (void)showItemStatsEditor:(int)itemId name:(NSString*)name isGem:(BOOL)isGem {
+    NSString* sub = isGem ? @"Linh Vật" : @"Equip";
+    [self showStatsSheetWithItemId:itemId name:name subtitle:sub numLines:0 isGem:isGem];
+}
+- (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem {
+    (void)numLines;
+    UIView* ov = [[UIView alloc] initWithFrame:self.view.bounds];
+    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
+    UIView* box = [[UIView alloc] initWithFrame:CGRectMake(16, 160, ov.bounds.size.width - 32, 190)];
+    box.backgroundColor = [UIColor colorWithWhite:0.11 alpha:1]; box.layer.cornerRadius = 14;
+    box.layer.borderWidth = 1; box.layer.borderColor = [UIColor colorWithRed:1.0 green:0.8 blue:0.2 alpha:0.7].CGColor;
+    box.autoresizingMask = UIViewAutoresizingFlexibleWidth; [ov addSubview:box];
+    UILabel* h = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, box.bounds.size.width - 28, 28)];
+    h.text = [NSString stringWithFormat:@"SỬA STATS — %@", name]; h.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
+    h.font = [UIFont boldSystemFontOfSize:14]; h.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:h];
+    UILabel* subL = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, box.bounds.size.width - 28, 20)];
+    subL.text = subtitle; subL.textColor = [UIColor colorWithWhite:0.7 alpha:1]; subL.font = [UIFont systemFontOfSize:11]; subL.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:subL];
+    UILabel* ll = [[UILabel alloc] initWithFrame:CGRectMake(14, 66, 80, 32)];
+    ll.text = isGem ? @"LineID" : @"Level"; ll.textColor = [UIColor whiteColor]; ll.font = [UIFont systemFontOfSize:13]; [box addSubview:ll];
+    UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(96, 66, box.bounds.size.width - 110, 32)];
+    tf.placeholder = @"0"; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo; tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1]; tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont systemFontOfSize:14]; tf.borderStyle = UITextBorderStyleRoundedRect;
+    tf.text = @"1"; tf.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:tf];
+    UIButton* apply = [UIButton buttonWithType:UIButtonTypeSystem];
+    apply.frame = CGRectMake(14, 108, box.bounds.size.width - 28, 38);
+    apply.backgroundColor = [UIColor colorWithRed:0.2 green:0.55 blue:0.95 alpha:1]; apply.layer.cornerRadius = 8;
+    [apply setTitle:@"Áp dụng" forState:UIControlStateNormal]; [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    apply.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:apply];
+    UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame = CGRectMake(14, 150, box.bounds.size.width - 28, 30);
+    close.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1]; close.layer.cornerRadius = 8;
+    [close setTitle:@"Đóng" forState:UIControlStateNormal]; [close setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    close.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:close];
+    NQSHChooser* ctx = [[NQSHChooser alloc] init]; ctx.overlay = ov;
+    [self.view addSubview:ov];
+    objc_setAssociatedObject(self.view, "nqsh_input_ctx", ctx, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NQSHBlockHolder* applyH = [[NQSHBlockHolder alloc] init];
+    applyH.block = ^{
+        int v = [tf.text intValue];
+        if (isGem) [self applyGemLine:itemId lineID:v]; else [self applyEquipLevel:itemId level:v < 1 ? 1 : v];
+        [ov removeFromSuperview];
+        [self toast:[NSString stringWithFormat:@"Đã cập nhật stats cho %d", itemId]];
+    };
+    objc_setAssociatedObject(apply, "nqsh_block", applyH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [apply addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
+    NQSHBlockHolder* closeH = [[NQSHBlockHolder alloc] init];
+    closeH.block = ^{ [ov removeFromSuperview]; };
+    objc_setAssociatedObject(close, "nqsh_block", closeH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [close addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
+}
+
+#pragma mark - Grants
 
 - (void)chooseTitle {
     NSMutableArray* titles = [NSMutableArray array];
@@ -2125,7 +2000,6 @@ static NSArray* catalog_lines(NSString* blob) {
         if (h.block) h.block();
     }
 }
-
 @end
 
 // ---------------------------------------------------------------------------
