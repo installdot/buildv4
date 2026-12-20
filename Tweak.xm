@@ -89,6 +89,7 @@ static void* (*il2cpp_class_get_methods)(Il2CppClass*, void**);
 static void (*il2cpp_field_set_value)(Il2CppObject*, Il2CppField*, void*);
 static Il2CppArray* (*il2cpp_array_new)(Il2CppClass*, size_t);
 static Il2CppClass* (*il2cpp_class_get_element_class)(Il2CppClass*);
+static Il2CppObject* (*il2cpp_object_new)(Il2CppClass*);
 
 static uintptr_t gUnityBase = 0;
 static Il2CppImage* gAssemblyImage = NULL;
@@ -133,6 +134,7 @@ static void resolve_il2cpp(void) {
     DLSYM_FN(il2cpp_field_set_value);
     DLSYM_FN(il2cpp_array_new);
     DLSYM_FN(il2cpp_class_get_element_class);
+    DLSYM_FN(il2cpp_object_new);
     LOG(@"il2cpp API resolved: domain_get=%p klass_from_name=%p runtime_invoke=%p",
         il2cpp_domain_get, il2cpp_class_from_name, il2cpp_runtime_invoke);
 }
@@ -540,6 +542,34 @@ static BOOL add_item_direct(int itemId, int count) {
     return YES;
 }
 
+static Il2CppClass* find_dropdata_class(void) {
+    if (!gAssemblyImage) return NULL;
+    Il2CppClass* c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropModel.DropData");
+    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool.DropModel", "DropData");
+    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropData");
+    return c;
+}
+
+static Il2CppObject* create_dropdata(int itemId, int count) {
+    Il2CppClass* dd = find_dropdata_class();
+    if (!dd) { LOG(@"DropData class not found"); return NULL; }
+    if (!il2cpp_object_new) { LOG(@"il2cpp_object_new missing"); return NULL; }
+    Il2CppObject* obj = il2cpp_object_new(dd);
+    if (!obj) return NULL;
+    // Call parameterless ctor (also initializes runtime fields)
+    Il2CppMethod* ctor = il2cpp_class_get_method_from_name(dd, ".ctor", 0);
+    if (ctor) { Il2CppObject* ex = NULL; il2cpp_runtime_invoke(ctor, obj, NULL, &ex); }
+    int32_t type = 3, id = itemId, cnt = count > 0 ? count : 1;
+    Il2CppField* ft = il2cpp_class_get_field_from_name(dd, "type");
+    Il2CppField* fi = il2cpp_class_get_field_from_name(dd, "id");
+    Il2CppField* fc = il2cpp_class_get_field_from_name(dd, "count");
+    if (ft) il2cpp_field_set_value(obj, ft, &type);
+    if (fi) il2cpp_field_set_value(obj, fi, &id);
+    if (fc) il2cpp_field_set_value(obj, fc, &cnt);
+    LOG(@"create_dropdata type=%d id=%d count=%d", type, id, cnt);
+    return obj;
+}
+
 static BOOL add_item(int itemId, int count) {
     if (itemId <= 0) return NO;
     ensure_game_classes();
@@ -547,44 +577,30 @@ static BOOL add_item(int itemId, int count) {
     if (!save || !gLocalSaveClass) { LOG(@"add_item: save null"); return NO; }
     int cnt = count > 0 ? count : 1;
     BOOL added = NO;
-    if (gDropModelClass) {
-        NSString* s = [NSString stringWithFormat:@"3,%d,%d", itemId, cnt];
-        Il2CppString* is = istr(s);
-        if (is) {
-            void* args[1] = { &is };
-            Il2CppMethod* gdm = il2cpp_class_get_method_from_name(gDropModelClass, "GetDropData", 1);
+    Il2CppObject* drop = create_dropdata(itemId, cnt);
+    if (drop) {
+        Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
+        if (addProp) {
+            void* a2[1] = { &drop };
             Il2CppObject* exc = NULL;
-            Il2CppObject* drop = gdm ? il2cpp_runtime_invoke(gdm, NULL, args, &exc) : NULL;
-            if (exc || !drop) {
-                LOG(@"GetDropData failed for %@ exc=%p", s, exc);
-            } else {
-                // Exact overload lookup: AddProp(DropModel.DropData)
-                Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
-                if (addProp) {
-                    void* a2[1] = { &drop };
-                    exc = NULL;
-                    il2cpp_runtime_invoke(addProp, save, a2, &exc);
-                    LOG(@"AddProp exact(%@) exc=%p", s, exc);
-                    if (!exc) added = YES;
-                } else {
-                    LOG(@"AddProp(DropData) method not found");
-                }
-            }
+            il2cpp_runtime_invoke(addProp, save, a2, &exc);
+            LOG(@"AddProp(direct) id=%d exc=%p", itemId, exc);
+            if (!exc) added = YES;
+        } else {
+            LOG(@"AddProp(DropData) method not found");
         }
     }
     if (!added) {
         LOG(@"add_item: fallback direct for id=%d", itemId);
         added = add_item_direct(itemId, cnt);
     }
-    // Persist whatever we added (also covers UI refresh after game reload)
     if (added) {
         Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
         if (eqData) call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
     }
     LOG(@"add_item(%d,%d) -> %@", itemId, cnt, added ? @"YES" : @"NO");
     return added;
-}
-static BOOL grant_avatar(int ident) {
+}static BOOL grant_avatar(int ident) {
     Il2CppObject* save = getsave();
     int32_t v = ident; void* args[1] = { &v };
     call_method(save, gLocalSaveClass, "GrantAvatar", 1, args, NULL);
