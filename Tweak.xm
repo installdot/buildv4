@@ -567,7 +567,15 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
 
 static BOOL add_item(int itemId, int count) {
     return add_item_to_patrol(itemId, count);
-}static BOOL grant_frame(int ident) {
+}
+
+static BOOL grant_avatar(int ident) {
+    Il2CppObject* save = getsave();
+    int32_t v = ident; void* args[1] = { &v };
+    call_method(save, gLocalSaveClass, "GrantAvatar", 1, args, NULL);
+    return YES;
+}
+static BOOL grant_frame(int ident) {
     Il2CppObject* save = getsave();
     int32_t v = ident; void* args[1] = { &v };
     call_method(save, gLocalSaveClass, "GrantFrame", 1, args, NULL);
