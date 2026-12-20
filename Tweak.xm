@@ -481,24 +481,109 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
 }
 
 // --- items / grants ---------------------------------------------------------
+static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* name, int argc, const char* paramContains, const char* returnContains) {
+    if (!klass) return NULL;
+    if (!il2cpp_method_get_name) DLSYM_FN(il2cpp_method_get_name);
+    void* iter = NULL;
+    Il2CppMethod* m;
+    while ((m = (Il2CppMethod*)il2cpp_class_get_methods(klass, &iter))) {
+        const char* mn = il2cpp_method_get_name(m);
+        if (!mn || strcmp(mn, name) != 0) continue;
+        if ((int)il2cpp_method_get_param_count(m) != argc) continue;
+        BOOL ok = YES;
+        if (paramContains && argc > 0) {
+            const Il2CppType* pt = il2cpp_method_get_param(m, 0);
+            char* tn = il2cpp_type_get_name(pt);
+            ok = (tn && strstr(tn, paramContains) != NULL);
+            if (tn) free(tn);
+        }
+        if (ok && returnContains) {
+            Il2CppMethod* dummy = m; (void)dummy;
+            // Return type check is not available through current exports; caller can try invoke and handle failure.
+        }
+        if (ok) return m;
+    }
+    return NULL;
+}
+
+// Direct fallback: create EquipOne via LocalSave.GetNewEquipByID(id,count) and add through EquipData.AddEquipInternal(one, 0).
+static BOOL add_item_direct(int itemId, int count) {
+    Il2CppObject* save = getsave();
+    if (!save || !gLocalSaveClass) return NO;
+    int32_t id = itemId, cnt = count > 0 ? count : 1;
+    void* a[2] = { &id, &cnt };
+    Il2CppMethod* gm = il2cpp_class_get_method_from_name(gLocalSaveClass, "GetNewEquipByID", 2);
+    if (!gm) { LOG(@"GetNewEquipByID method not found"); return NO; }
+    Il2CppObject* exc = NULL;
+    Il2CppObject* one = il2cpp_runtime_invoke(gm, save, a, &exc);
+    if (exc || !one) { LOG(@"GetNewEquipByID failed exc=%p one=%p", exc, one); return NO; }
+    // AddEquipInternal requires a non-empty UniqueID; GetNewEquipByID leaves it null.
+    Il2CppClass* ok = il2cpp_object_get_class(one);
+    Il2CppField* uidF = il2cpp_class_get_field_from_name(ok, "UniqueID");
+    if (uidF) {
+        Il2CppString* uid = istr([NSString stringWithFormat:@"nqsh-%d-%lld", itemId, (long long)time(NULL) * 1000LL]);
+        if (uid && il2cpp_field_set_value) il2cpp_field_set_value(one, uidF, uid);
+    }
+    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
+    if (!eqData) { LOG(@"GetEquips null"); return NO; }
+    Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
+    Il2CppMethod* am = find_method_typed(eqClass, "AddEquipInternal", 2, "EquipOne");
+    if (!am) am = find_method_typed(eqClass, "AddEquipInternal", 2, NULL);
+    if (!am) { LOG(@"AddEquipInternal(2) not found"); return NO; }
+    int32_t source = 0;
+    void* aa[2] = { &one, &source };
+    exc = NULL;
+    Il2CppObject* r = il2cpp_runtime_invoke(am, eqData, aa, &exc);
+    LOG(@"AddEquipInternal(exc=%p r=%p)", exc, r);
+    if (exc) return NO;
+    call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
+    return YES;
+}
+
 static BOOL add_item(int itemId, int count) {
     if (itemId <= 0) return NO;
     ensure_game_classes();
     Il2CppObject* save = getsave();
-    if (!save || !gDropModelClass || !gLocalSaveClass) { LOG(@"add_item: save/drop class null"); return NO; }
+    if (!save || !gLocalSaveClass) { LOG(@"add_item: save null"); return NO; }
     int cnt = count > 0 ? count : 1;
-    NSString* s = [NSString stringWithFormat:@"3,%d,%d", itemId, cnt];
-    Il2CppString* is = istr(s);
-    if (!is) return NO;
-    void* args[1] = { &is };
-    Il2CppObject* drop = call_method(NULL, gDropModelClass, "GetDropData", 1, args, NULL);
-    if (!drop) { LOG(@"GetDropData failed for %@", s); return NO; }
-    void* a2[1] = { &drop };
-    call_method(save, gLocalSaveClass, "AddProp", 1, a2, "DropData");
-    LOG(@"AddProp(%@) done", s);
-    return YES;
+    BOOL added = NO;
+    if (gDropModelClass) {
+        NSString* s = [NSString stringWithFormat:@"3,%d,%d", itemId, cnt];
+        Il2CppString* is = istr(s);
+        if (is) {
+            void* args[1] = { &is };
+            Il2CppMethod* gdm = il2cpp_class_get_method_from_name(gDropModelClass, "GetDropData", 1);
+            Il2CppObject* exc = NULL;
+            Il2CppObject* drop = gdm ? il2cpp_runtime_invoke(gdm, NULL, args, &exc) : NULL;
+            if (exc || !drop) {
+                LOG(@"GetDropData failed for %@ exc=%p", s, exc);
+            } else {
+                // Exact overload lookup: AddProp(DropModel.DropData)
+                Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
+                if (addProp) {
+                    void* a2[1] = { &drop };
+                    exc = NULL;
+                    il2cpp_runtime_invoke(addProp, save, a2, &exc);
+                    LOG(@"AddProp exact(%@) exc=%p", s, exc);
+                    if (!exc) added = YES;
+                } else {
+                    LOG(@"AddProp(DropData) method not found");
+                }
+            }
+        }
+    }
+    if (!added) {
+        LOG(@"add_item: fallback direct for id=%d", itemId);
+        added = add_item_direct(itemId, cnt);
+    }
+    // Persist whatever we added (also covers UI refresh after game reload)
+    if (added) {
+        Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
+        if (eqData) call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
+    }
+    LOG(@"add_item(%d,%d) -> %@", itemId, cnt, added ? @"YES" : @"NO");
+    return added;
 }
-
 static BOOL grant_avatar(int ident) {
     Il2CppObject* save = getsave();
     int32_t v = ident; void* args[1] = { &v };
@@ -1765,8 +1850,8 @@ static NSArray* catalog_lines(NSString* blob) {
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail {
     [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Thêm vào kho" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
-        add_item(itemId, cnt);
-        [self toast:[NSString stringWithFormat:@"Đã thêm %@ x%d", name, cnt]];
+        BOOL ok = add_item(itemId, cnt);
+        [self toast:[NSString stringWithFormat:@"%@ %@ x%d", ok ? @"Đã thêm" : @"LỖI thêm", name, cnt]];
     }];
 }
 - (void)promptManualItem {
@@ -1778,9 +1863,9 @@ static NSArray* catalog_lines(NSString* blob) {
         int iid = [ac.textFields[0].text intValue];
         int cnt = [ac.textFields[1].text intValue]; if (cnt <= 0) cnt = 1;
         if (iid <= 0) return;
-        add_item(iid, cnt);
+        BOOL ok2 = add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
-        [self toast:[NSString stringWithFormat:@"Đã thêm %d x%d (%@)", iid, cnt, nm ?: @"?"]];
+        [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@)", ok2 ? @"Đã thêm" : @"LỖI thêm", iid, cnt, nm ?: @"?"]];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
