@@ -851,7 +851,6 @@ typedef struct { const char* name; const char* getter; int isLong; int kind; } N
     [ov addSubview:tv];
     [host addSubview:ov];
     objc_setAssociatedObject(host, "nqsh_chooser", c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [c release];
 }
 - (void)dismiss { [self.overlay removeFromSuperview]; }
 - (void)searchBar:(UISearchBar*)sb textDidChange:(NSString*)text {
@@ -868,7 +867,7 @@ typedef struct { const char* name; const char* getter; int isLong; int kind; } N
     static NSString* cid = @"nqsh_choose_cell";
     UITableViewCell* cell = [tv dequeueReusableCellWithIdentifier:cid];
     if (!cell) {
-        cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid] autorelease];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
         cell.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
         cell.textLabel.textColor = [UIColor whiteColor];
         cell.textLabel.font = [UIFont systemFontOfSize:14];
@@ -887,11 +886,6 @@ typedef struct { const char* name; const char* getter; int isLong; int kind; } N
     void (^cb)(NSInteger) = self.onPick;
     [self dismiss];
     if (cb) cb(idx);
-}
-- (void)dealloc {
-    [self.overlay release]; [self.table release]; [self.titles release]; [self.subtitles release];
-    [self.searchKeys release]; [self.filtered release]; [self.search release]; [self.onPick release];
-    [super dealloc];
 }
 @end
 
@@ -987,10 +981,6 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     [self buildSections];
 }
 
-- (void)dealloc {
-    [self.table release]; [self.status release]; [self.sections release];
-    [super dealloc];
-}
 - (void)closeMenu { [[NSNotificationCenter defaultCenter] postNotificationName:@"NQSHMenuShouldHide" object:nil]; }
 - (NSDictionary*)row:(NSString*)kind title:(NSString*)title detail:(NSString*)detail { return @{@"kind": kind, @"title": title, @"detail": detail ?: @""}; }
 - (void)addSection:(NSString*)title rows:(NSArray*)rows { [self.sections addObject:@{@"title": title, @"rows": rows}]; }
@@ -1028,7 +1018,7 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     static NSString* cid = @"nqsh_main_cell";
     UITableViewCell* cell = [tv dequeueReusableCellWithIdentifier:cid];
     if (!cell) {
-        cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid] autorelease];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
         cell.backgroundColor = [UIColor colorWithWhite:0.10 alpha:1];
         cell.textLabel.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.35 alpha:1.0];
         cell.textLabel.font = [UIFont boldSystemFontOfSize:15];
@@ -1100,7 +1090,6 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     NQSHChooser* ch = [[NQSHChooser alloc] init]; ch.overlay = ov;
     [self.view addSubview:ov];
     objc_setAssociatedObject(self.view, "nqsh_input_ctx", ch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [ch release];
     NQSHBlockHolder* applyH = [[NQSHBlockHolder alloc] init];
     applyH.block = ^{
         if (onApply) onApply(tf.text ?: @"");
@@ -1108,12 +1097,10 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     };
     objc_setAssociatedObject(apply, "nqsh_block", applyH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [apply addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    [applyH release];
     NQSHBlockHolder* closeH = [[NQSHBlockHolder alloc] init];
     closeH.block = ^{ [ov removeFromSuperview]; };
     objc_setAssociatedObject(close, "nqsh_block", closeH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [close addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    [closeH release];
 }
 
 #pragma mark - Currency
@@ -1259,7 +1246,6 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     NQSHChooser* ch = [[NQSHChooser alloc] init]; ch.overlay = ov;
     [self.view addSubview:ov];
     objc_setAssociatedObject(self.view, "nqsh_input_ctx", ch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [ch release];
     NQSHBlockHolder* applyH = [[NQSHBlockHolder alloc] init];
     applyH.block = ^{
         ensure_game_classes();
@@ -1276,12 +1262,10 @@ static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0
     };
     objc_setAssociatedObject(apply, "nqsh_block", applyH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [apply addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    [applyH release];
     NQSHBlockHolder* closeH = [[NQSHBlockHolder alloc] init];
     closeH.block = ^{ [ov removeFromSuperview]; };
     objc_setAssociatedObject(close, "nqsh_block", closeH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [close addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    [closeH release];
 }
 
 #pragma mark - Items
