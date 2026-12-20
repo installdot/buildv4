@@ -346,12 +346,6 @@ static int32_t call_i32(Il2CppObject* self, Il2CppClass* klass, const char* name
     if (!r) return 0;
     return *(int32_t*)il2cpp_object_unbox(r);
 }
-static NSString* call_str(Il2CppObject* self, Il2CppClass* klass, const char* name, int argc, void** args) {
-    Il2CppObject* r = call_method(self, klass, name, argc, args, NULL);
-    if (!r) return nil;
-    return nsstr((Il2CppString*)r);
-}
-
 // --- currency getters -------------------------------------------------------
 static int64_t get_currency(Il2CppObject* save, NSString* getterName, BOOL isLong) {
     if (!save || !gLocalSaveClass) return 0;
