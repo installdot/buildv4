@@ -706,6 +706,13 @@ static void force_save_and_upload(void) {
 // ---------------------------------------------------------------------------
 // Menu UI
 // ---------------------------------------------------------------------------
+// Block holder so buttons can keep their action block without ARC-only casts.
+@interface NQSHBlockHolder : NSObject
+@property (nonatomic, copy) void (^block)(void);
+@end
+@implementation NQSHBlockHolder
+@end
+
 @interface NQSHMenuController : UIViewController
 @property (nonatomic, strong) UIScrollView* scroll;
 @property (nonatomic, strong) UIStackView* stack;
@@ -734,7 +741,7 @@ static void force_save_and_upload(void) {
     UILabel* title = [[UILabel alloc] init];
     title.text = @"NQSH Cheat Menu";
     title.font = [UIFont boldSystemFontOfSize:20];
-    title.textColor = [UIColor systemYellowColor];
+    title.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
     title.translatesAutoresizingMaskIntoConstraints = NO;
     [header addSubview:title];
     UIButton* closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -772,18 +779,18 @@ static void force_save_and_upload(void) {
     self.stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.scroll addSubview:self.stack];
     [NSLayoutConstraint activateConstraints:@[
-        [self.stack.topAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.topAnchor constant:8],
-        [self.stack.leadingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.leadingAnchor constant:10],
-        [self.stack.trailingAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.trailingAnchor constant:-10],
-        [self.stack.bottomAnchor constraintEqualToAnchor:self.scroll.contentLayoutGuide.bottomAnchor constant:-24],
-        [self.stack.widthAnchor constraintEqualToAnchor:self.scroll.frameLayoutGuide.widthAnchor constant:-20],
+        [self.stack.topAnchor constraintEqualToAnchor:self.scroll.topAnchor constant:8],
+        [self.stack.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor constant:10],
+        [self.stack.trailingAnchor constraintEqualToAnchor:self.scroll.trailingAnchor constant:-10],
+        [self.stack.bottomAnchor constraintEqualToAnchor:self.scroll.bottomAnchor constant:-24],
+        [self.stack.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor constant:-20],
     ]];
 
     self.status = [[UILabel alloc] init];
     self.status.text = @"Sẵn sàng. 3 ngón chạm 2 lần để đóng/mở.";
     self.status.numberOfLines = 0;
     self.status.font = [UIFont systemFontOfSize:11];
-    self.status.textColor = [UIColor systemGreenColor];
+    self.status.textColor = [UIColor colorWithRed:0.3 green:1.0 blue:0.4 alpha:1.0];
     [self.stack addArrangedSubview:self.status];
 
     [self addButton:@"Làm mới dữ liệu" action:@selector(refreshAll)];
@@ -840,7 +847,7 @@ static void force_save_and_upload(void) {
     itemCountField.text = @"1";
     [self.stack addArrangedSubview:itemIdField];
     [self.stack addArrangedSubview:itemCountField];
-    __weak typeof(self) weakSelf = self;
+    NQSHMenuController* weakSelf = self; // strong capture: build may not enable ARC
     UIButton* addItemBtn = [self makeButton:@"Thêm item/equip" actionBlock:^{
         NQSHMenuController* s = weakSelf; if (!s) return;
         int iid = [itemIdField.text intValue];
@@ -913,7 +920,7 @@ static void force_save_and_upload(void) {
     tv.editable = NO;
     tv.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
     tv.textColor = [UIColor whiteColor];
-    tv.font = [UIFont fontWithName:@"Menlo" size:10] ?: [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    tv.font = [UIFont fontWithName:@"Menlo" size:10] ?: [UIFont systemFontOfSize:10];
     [NSLayoutConstraint activateConstraints:@[[tv.heightAnchor constraintEqualToConstant:260]]];
     tv.text = @"(Chọn một key ở trên để xem JSON)";
     self.jsonView = tv;
@@ -931,7 +938,7 @@ static void force_save_and_upload(void) {
     UILabel* l = [[UILabel alloc] init];
     l.text = [NSString stringWithFormat:@"\n=== %@ ===", title];
     l.font = [UIFont boldSystemFontOfSize:13];
-    l.textColor = [UIColor systemOrangeColor];
+    l.textColor = [UIColor colorWithRed:1.0 green:0.6 blue:0.1 alpha:1.0];
     [self.stack addArrangedSubview:l];
 }
 
@@ -939,29 +946,29 @@ static void force_save_and_upload(void) {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:13];
-    [b setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:0.3 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
     b.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
     b.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
     b.layer.cornerRadius = 6;
-    __weak UIButton* wb = b;
     // Store block in associated object
-    objc_setAssociatedObject(b, "nqsh_block", [block copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NQSHBlockHolder* holder = [[NQSHBlockHolder alloc] init];
+    holder.block = block;
+    objc_setAssociatedObject(b, "nqsh_block", holder, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [b addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
-    (void)wb;
     return b;
 }
 - (void)onButtonTap:(UIButton*)sender {
     id obj = objc_getAssociatedObject(sender, "nqsh_block");
-    if (obj) {
-        void (^block)(void) = (__bridge void (^)(void))obj;
-        block();
+    if ([obj isKindOfClass:[NQSHBlockHolder class]]) {
+        NQSHBlockHolder* holder = (NQSHBlockHolder*)obj;
+        if (holder.block) holder.block();
     }
 }
 - (void)addButton:(NSString*)title action:(SEL)sel {
     UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:13];
-    [b setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:0.3 green:0.65 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
     b.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
     b.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
     b.layer.cornerRadius = 6;
@@ -1085,6 +1092,9 @@ static void force_save_and_upload(void) {
 static _NQSHMenuWindow* gMenuWindow = nil;
 static NQSHMenuController* gMenuVC = nil;
 static BOOL gMenuVisible = NO;
+
+static void showMenu(void);
+static void hideMenu(void);
 
 @interface NQSHGestureHandler : NSObject
 + (instancetype)shared;
