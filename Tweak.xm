@@ -97,6 +97,25 @@ static Il2CppImage* gCoreImage = NULL;
 
 #define LOG(fmt, ...) NSLog((@"[NQSH] " fmt), ##__VA_ARGS__)
 
+// Collect debug/error lines and copy them to clipboard automatically on failure.
+static NSMutableString* gNQSHDebugLog = nil;
+static void nqsh_log_line(NSString* line) {
+    if (!line) return;
+    if (!gNQSHDebugLog) gNQSHDebugLog = [[NSMutableString alloc] init];
+    [gNQSHDebugLog appendFormat:@"%@\n", line];
+    LOG(@"[DBG] %@", line);
+}
+static void nqsh_copy_debug_to_clipboard(NSString* reason) {
+    NSString* text = gNQSHDebugLog ?: @"";
+    if (reason) text = [NSString stringWithFormat:@"=== NQSH %@ ===\n%@", reason, text];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIPasteboard* pb = [UIPasteboard generalPasteboard];
+        pb.string = text;
+        LOG(@"copied %lu chars to clipboard", (unsigned long)text.length);
+    });
+}
+#define ERRLOG(fmt, ...) do { NSString* _s = [NSString stringWithFormat:(fmt), ##__VA_ARGS__]; nqsh_log_line(_s); } while(0)
+
 // dlsym() returns void*; under Objective-C++ assigning void* to a function pointer is an error.
 // Cast explicitly to the exact function-pointer type of the destination variable.
 #if defined(__cplusplus)
@@ -512,27 +531,30 @@ static BOOL add_item_to_patrol(int itemId, int count) {
     if (itemId <= 0) return NO;
     ensure_game_classes();
     Il2CppObject* save = getsave();
-    if (!save || !gLocalSaveClass) { LOG(@"add_item_to_patrol: save null"); return NO; }
+    if (!save || !gLocalSaveClass) { ERRLOG(@"add_item_to_patrol: save/LocalSave null"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
     int cnt = count > 0 ? count : 1;
+    ERRLOG(@"add_item_to_patrol start item=%d count=%d save=%p", itemId, cnt, save);
     // 1) get LocalSave.mPatrol
     Il2CppMethod* pm = il2cpp_class_get_method_from_name(gLocalSaveClass, "get_mPatrol", 0);
-    if (!pm) { LOG(@"get_mPatrol not found"); return NO; }
+    if (!pm) { ERRLOG(@"get_mPatrol not found"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
     Il2CppObject* exc = NULL;
     Il2CppObject* patrol = il2cpp_runtime_invoke(pm, save, NULL, &exc);
-    if (exc || !patrol) { LOG(@"mPatrol null exc=%p", exc); return NO; }
+    if (exc || !patrol) { ERRLOG(@"mPatrol null exc=%p", exc); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
+    ERRLOG(@"mPatrol=%p class=%s", patrol, il2cpp_class_get_name(il2cpp_object_get_class(patrol)));
     // 2) build DropData { type=3, id=itemId, count=cnt }
     Il2CppObject* drop = create_dropdata(itemId, cnt);
-    if (!drop) { LOG(@"create_dropdata failed"); return NO; }
+    if (!drop) { ERRLOG(@"create_dropdata failed"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
+    ERRLOG(@"drop=%p class=%s", drop, il2cpp_class_get_name(il2cpp_object_get_class(drop)));
     // 3) PatrolData.AddItem(DropData, bool refresh)
     Il2CppClass* pcls = il2cpp_object_get_class(patrol);
     Il2CppMethod* am = find_method_by_paramtype(pcls, "AddItem", 2, "DropData", NULL);
-    if (!am) { LOG(@"PatrolData.AddItem(DropData,bool) not found"); return NO; }
+    if (!am) { ERRLOG(@"PatrolData.AddItem(DropData,bool) not found"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
     uint8_t refresh = 1;
     void* a[2] = { &drop, &refresh };
     exc = NULL;
     il2cpp_runtime_invoke(am, patrol, a, &exc);
     LOG(@"PatrolData.AddItem id=%d x%d exc=%p", itemId, cnt, exc);
-    if (exc) return NO;
+    if (exc) { ERRLOG(@"PatrolData.AddItem exception exc=%p", exc); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
     // AddItem(refresh=true) already called LocalSaveBase.Refresh internally.
     return YES;
 }
@@ -571,10 +593,10 @@ static Il2CppClass* find_dropdata_class(void) {
 
 static Il2CppObject* create_dropdata(int itemId, int count) {
     Il2CppClass* dd = find_dropdata_class();
-    if (!dd) { LOG(@"DropData class not found"); return NULL; }
-    if (!il2cpp_object_new) { LOG(@"il2cpp_object_new missing"); return NULL; }
+    if (!dd) { ERRLOG(@"DropData class not found"); return NULL; }
+    if (!il2cpp_object_new) { ERRLOG(@"il2cpp_object_new missing"); return NULL; }
     Il2CppObject* obj = il2cpp_object_new(dd);
-    if (!obj) return NULL;
+    if (!obj) { ERRLOG(@"DropData alloc failed"); return NULL; }
     // Call parameterless ctor (also initializes runtime fields)
     Il2CppMethod* ctor = il2cpp_class_get_method_from_name(dd, ".ctor", 0);
     if (ctor) { Il2CppObject* ex = NULL; il2cpp_runtime_invoke(ctor, obj, NULL, &ex); }
@@ -582,9 +604,9 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
     Il2CppField* ft = il2cpp_class_get_field_from_name(dd, "type");
     Il2CppField* fi = il2cpp_class_get_field_from_name(dd, "id");
     Il2CppField* fc = il2cpp_class_get_field_from_name(dd, "count");
-    if (ft) il2cpp_field_set_value(obj, ft, &type);
-    if (fi) il2cpp_field_set_value(obj, fi, &id);
-    if (fc) il2cpp_field_set_value(obj, fc, &cnt);
+    if (ft) il2cpp_field_set_value(obj, ft, &type); else ERRLOG(@"DropData.type field not found");
+    if (fi) il2cpp_field_set_value(obj, fi, &id); else ERRLOG(@"DropData.id field not found");
+    if (fc) il2cpp_field_set_value(obj, fc, &cnt); else ERRLOG(@"DropData.count field not found");
     LOG(@"create_dropdata type=%d id=%d count=%d", type, id, cnt);
     return obj;
 }
@@ -1861,6 +1883,7 @@ static NSArray* catalog_lines(NSString* blob) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         BOOL ok = add_item(itemId, cnt);
         [self toast:[NSString stringWithFormat:@"%@ %@ x%d", ok ? @"Đã thêm" : @"LỖI thêm", name, cnt]];
+        nqsh_copy_debug_to_clipboard(ok ? @"add_item OK (log)" : @"add_item FAILED");
     }];
 }
 - (void)promptManualItem {
@@ -1875,6 +1898,7 @@ static NSArray* catalog_lines(NSString* blob) {
         BOOL ok2 = add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
         [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@)", ok2 ? @"Đã thêm" : @"LỖI thêm", iid, cnt, nm ?: @"?"]];
+        nqsh_copy_debug_to_clipboard(ok2 ? @"add_item OK (log)" : @"add_item FAILED");
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
