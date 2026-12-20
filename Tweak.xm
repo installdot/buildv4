@@ -482,6 +482,9 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
 }
 
 // --- items / grants ---------------------------------------------------------
+static Il2CppClass* find_dropdata_class(void);
+static Il2CppObject* create_dropdata(int itemId, int count);
+
 static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* name, int argc, const char* paramContains, const char* returnContains) {
     if (!klass) return NULL;
     if (!il2cpp_method_get_name) DLSYM_FN(il2cpp_method_get_name);
@@ -497,52 +500,41 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
             char* tn = il2cpp_type_get_name(pt);
             ok = (tn && strstr(tn, paramContains) != NULL);
         }
-        if (ok && returnContains) {
-            Il2CppMethod* dummy = m; (void)dummy;
-            // Return type check is not available through current exports; caller can try invoke and handle failure.
-        }
         if (ok) return m;
     }
     return NULL;
 }
 
-// Direct fallback: create EquipOne via LocalSave.GetNewEquipByID(id,count) and add through EquipData.AddEquipInternal(one, 0).
-static BOOL add_item_direct(int itemId, int count) {
+// Add item to PATROL BAG (hòm tuần tra) instead of directly to player inventory.
+// Game flow: LocalSave.get_mPatrol() -> LocalSave.PatrolData
+//            -> PatrolData.AddItem(DropData item, bool refresh) adds into PatrolData.Items dictionary (key=item.id).
+static BOOL add_item_to_patrol(int itemId, int count) {
+    if (itemId <= 0) return NO;
+    ensure_game_classes();
     Il2CppObject* save = getsave();
-    if (!save || !gLocalSaveClass) return NO;
-    int total = count > 0 ? count : 1;
-    if (total > 50) total = 50;
-    Il2CppMethod* gm = il2cpp_class_get_method_from_name(gLocalSaveClass, "GetNewEquipByID", 2);
-    if (!gm) { LOG(@"GetNewEquipByID method not found"); return NO; }
-    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-    if (!eqData) { LOG(@"GetEquips null"); return NO; }
-    Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
-    Il2CppMethod* am = find_method_typed(eqClass, "AddEquipInternal", 2, "EquipOne");
-    if (!am) am = find_method_typed(eqClass, "AddEquipInternal", 2, NULL);
-    if (!am) { LOG(@"AddEquipInternal(2) not found"); return NO; }
-    int32_t id = itemId, oneCnt = 1;
-    void* a[2] = { &id, &oneCnt };
-    BOOL anyOk = NO;
-    long long stamp = (long long)time(NULL);
-    for (int i = 0; i < total; i++) {
-        Il2CppObject* exc = NULL;
-        Il2CppObject* one = il2cpp_runtime_invoke(gm, save, a, &exc);
-        if (exc || !one) { LOG(@"GetNewEquipByID failed exc=%p one=%p", exc, one); break; }
-        Il2CppClass* ok = il2cpp_object_get_class(one);
-        Il2CppField* uidF = il2cpp_class_get_field_from_name(ok, "UniqueID");
-        if (uidF) {
-            Il2CppString* uid = istr([NSString stringWithFormat:@"nqsh-%d-%lld-%d", itemId, stamp, i]);
-            if (uid && il2cpp_field_set_value) il2cpp_field_set_value(one, uidF, &uid);
-        }
-        int32_t source = 0;
-        void* aa[2] = { &one, &source };
-        exc = NULL;
-        il2cpp_runtime_invoke(am, eqData, aa, &exc);
-        if (!exc) anyOk = YES; else { LOG(@"AddEquipInternal exc=%p at %d", exc, i); break; }
-    }
-    if (anyOk) call_method(eqData, eqClass, "SaveEquipData", 0, NULL, NULL);
-    LOG(@"add_item_direct(%d,%d) -> %d", itemId, total, anyOk ? 1 : 0);
-    return anyOk;
+    if (!save || !gLocalSaveClass) { LOG(@"add_item_to_patrol: save null"); return NO; }
+    int cnt = count > 0 ? count : 1;
+    // 1) get LocalSave.mPatrol
+    Il2CppMethod* pm = il2cpp_class_get_method_from_name(gLocalSaveClass, "get_mPatrol", 0);
+    if (!pm) { LOG(@"get_mPatrol not found"); return NO; }
+    Il2CppObject* exc = NULL;
+    Il2CppObject* patrol = il2cpp_runtime_invoke(pm, save, NULL, &exc);
+    if (exc || !patrol) { LOG(@"mPatrol null exc=%p", exc); return NO; }
+    // 2) build DropData { type=3, id=itemId, count=cnt }
+    Il2CppObject* drop = create_dropdata(itemId, cnt);
+    if (!drop) { LOG(@"create_dropdata failed"); return NO; }
+    // 3) PatrolData.AddItem(DropData, bool refresh)
+    Il2CppClass* pcls = il2cpp_object_get_class(patrol);
+    Il2CppMethod* am = find_method_by_paramtype(pcls, "AddItem", 2, "DropData", NULL);
+    if (!am) { LOG(@"PatrolData.AddItem(DropData,bool) not found"); return NO; }
+    uint8_t refresh = 1;
+    void* a[2] = { &drop, &refresh };
+    exc = NULL;
+    il2cpp_runtime_invoke(am, patrol, a, &exc);
+    LOG(@"PatrolData.AddItem id=%d x%d exc=%p", itemId, cnt, exc);
+    if (exc) return NO;
+    // AddItem(refresh=true) already called LocalSaveBase.Refresh internally.
+    return YES;
 }
 
 static Il2CppClass* find_dropdata_class(void) {
@@ -574,42 +566,8 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
 }
 
 static BOOL add_item(int itemId, int count) {
-    if (itemId <= 0) return NO;
-    ensure_game_classes();
-    Il2CppObject* save = getsave();
-    if (!save || !gLocalSaveClass) { LOG(@"add_item: save null"); return NO; }
-    int cnt = count > 0 ? count : 1;
-    BOOL added = NO;
-    Il2CppObject* drop = create_dropdata(itemId, cnt);
-    if (drop) {
-        Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
-        if (addProp) {
-            void* a2[1] = { &drop };
-            Il2CppObject* exc = NULL;
-            il2cpp_runtime_invoke(addProp, save, a2, &exc);
-            LOG(@"AddProp(direct) id=%d exc=%p", itemId, exc);
-            if (!exc) added = YES;
-        } else {
-            LOG(@"AddProp(DropData) method not found");
-        }
-    }
-    if (!added) {
-        LOG(@"add_item: fallback direct for id=%d", itemId);
-        added = add_item_direct(itemId, cnt);
-    }
-    if (added) {
-        Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-        if (eqData) call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
-    }
-    LOG(@"add_item(%d,%d) -> %@", itemId, cnt, added ? @"YES" : @"NO");
-    return added;
-}static BOOL grant_avatar(int ident) {
-    Il2CppObject* save = getsave();
-    int32_t v = ident; void* args[1] = { &v };
-    call_method(save, gLocalSaveClass, "GrantAvatar", 1, args, NULL);
-    return YES;
-}
-static BOOL grant_frame(int ident) {
+    return add_item_to_patrol(itemId, count);
+}static BOOL grant_frame(int ident) {
     Il2CppObject* save = getsave();
     int32_t v = ident; void* args[1] = { &v };
     call_method(save, gLocalSaveClass, "GrantFrame", 1, args, NULL);
