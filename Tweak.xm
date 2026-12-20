@@ -919,6 +919,14 @@ static const NQSHCurrencyDef kCurrencies[] = {
 };
 static const int kCurrencyCount = (int)(sizeof(kCurrencies)/sizeof(kCurrencies[0]));
 
+
+static NSArray* catalog_lines(NSString* blob) {
+    NSMutableArray* out = [NSMutableArray array];
+    NSArray* lines = [blob componentsSeparatedByString:@"\n"];
+    for (NSString* l in lines) if (l.length) [out addObject:[l componentsSeparatedByString:@"|"]];
+    return out;
+}
+
 @implementation NQSHMenuController
 
 - (void)viewDidLoad {
