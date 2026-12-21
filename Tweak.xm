@@ -2077,7 +2077,7 @@ static uint8_t* gearArrData(void* arr) { return arr ? (uint8_t*)arr + 0x20 : NUL
     subL.text = sub2; subL.numberOfLines = 2; subL.textColor = [UIColor colorWithWhite:0.7 alpha:1]; subL.font = [UIFont systemFontOfSize:11];
     [scroll addSubview:subL];
 
-    CGFloat y = 66;
+    __block CGFloat y = 66;
     NSMutableArray* fields = [NSMutableArray array];
     NSMutableArray* labels = [NSMutableArray array];
 
