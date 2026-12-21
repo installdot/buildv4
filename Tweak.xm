@@ -1368,11 +1368,7 @@ enum {
 - (void)chooseItem;
 - (void)chooseItemTab:(NSInteger)tab;
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail;
-- (void)showItemStatsEditor:(int)itemId name:(NSString*)name isGem:(BOOL)isGem;
 - (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem;
-- (Il2CppObject*)findLatestEquip:(int)itemId isGem:(BOOL)isGem eqData:(Il2CppObject*)eqData;
-- (void)applyEquipLevel:(int)itemId level:(int)level;
-- (void)applyGemLine:(int)itemId lineID:(int)lineID;
 - (void)promptManualItem;
 - (void)chooseTitle;
 - (void)chooseGrantsKind:(int)type;
@@ -1386,6 +1382,8 @@ enum {
 - (void)applyCurrency:(NQSHCurrencyDef)def target:(int64_t)target save:(Il2CppObject*)save;
 - (void)onButtonTap:(id)sender;
 - (void)closeMenu;
+- (Il2CppObject*)findLatestEquip:(int)itemId isGem:(BOOL)isGem eqData:(Il2CppObject*)eqData;
+- (void)applyEquipStats:(Il2CppObject*)one level:(int)level count:(int)count lineID:(int)lineID traitID:(int)traitID reforgeCount:(int)reforgeCount lineIds:(int*)lineIds rolls:(int*)rolls lineCount:(int)lineCount;
 @end
 
 @implementation NQSHChooser
@@ -1958,7 +1956,24 @@ static NSArray* catalog_lines(NSString* blob) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-#pragma mark - Stats editor (safe ObscuredInt via op_Implicit only)
+#pragma mark - Stats editor (all editable lines + max info)
+
+// ObscuredInt raw layout (CodeStage): key i32 @0, hidden i32 @4, fake i32 @8, fakeActive bool @12, inited bool @13, size 16.
+static int32_t readObInt(uint8_t* p) {
+    int32_t key = *(int32_t*)(p);
+    int32_t hidden = *(int32_t*)(p + 4);
+    uint8_t inited = *(uint8_t*)(p + 13);
+    return inited ? (hidden ^ key) : *(int32_t*)(p + 8);
+}
+static void writeObInt(uint8_t* p, int32_t value) {
+    *(int32_t*)(p) = 0;            // key
+    *(int32_t*)(p + 4) = value;    // hidden
+    *(int32_t*)(p + 8) = value;    // fake
+    *(uint8_t*)(p + 12) = 0;       // fakeActive
+    *(uint8_t*)(p + 13) = 1;       // inited
+}
+static int32_t gearArrLen(void* arr) { return arr ? *(int32_t*)((uint8_t*)arr + 0x18) : 0; }
+static uint8_t* gearArrData(void* arr) { return arr ? (uint8_t*)arr + 0x20 : NULL; }
 
 - (Il2CppObject*)findLatestEquip:(int)itemId isGem:(BOOL)isGem eqData:(Il2CppObject*)eqData {
     if (!eqData) return NULL;
@@ -1972,89 +1987,188 @@ static NSArray* catalog_lines(NSString* blob) {
     int32_t size = *(int32_t*)((uint8_t*)list + 0x18);
     if (!itemsArr || size <= 0) return NULL;
     void* vec = *(void**)((uint8_t*)itemsArr + 0x20);
-    for (int32_t i = size - 1; i >= 0; i--) {
+    Il2CppObject* best = NULL; uint64_t bestRow = 0;
+    for (int32_t i = 0; i < size; i++) {
         Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
         if (!o) continue;
         int32_t eid = 0; Il2CppField* f = il2cpp_class_get_field_from_name(il2cpp_object_get_class(o), "EquipID");
-        if (f && il2cpp_field_get_value) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) return o; }
+        if (f && il2cpp_field_get_value) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) {
+            uint64_t row = *(uint64_t*)((uint8_t*)o + 0x10);
+            if (!best || row > bestRow) { best = o; bestRow = row; }
+        } }
     }
-    return NULL;
+    return best;
 }
-- (void)applyEquipLevel:(int)itemId level:(int)level {
-    ensure_game_classes();
-    Il2CppObject* save = getsave(); if (!save) return;
-    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-    Il2CppObject* target = [self findLatestEquip:itemId isGem:NO eqData:eqData];
-    if (!target) { LOG(@"applyEquipLevel: no EquipOne for %d", itemId); return; }
-    Il2CppClass* tcls = il2cpp_object_get_class(target);
-    il2cpp_field_set_value(target, il2cpp_class_get_field_from_name(tcls, "Level"), &level);
-    call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
-    LOG(@"applyEquipLevel: %d -> %d", itemId, level);
-}
-- (void)applyGemLine:(int)itemId lineID:(int)lineID {
-    ensure_game_classes();
-    Il2CppObject* save = getsave(); if (!save) return;
-    Il2CppObject* eqData = call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL);
-    Il2CppObject* target = [self findLatestEquip:itemId isGem:YES eqData:eqData];
-    if (!target) { LOG(@"applyGemLine: no EquipOne for %d", itemId); return; }
-    Il2CppClass* tcls = il2cpp_object_get_class(target);
-    Il2CppField* lf = il2cpp_class_get_field_from_name(tcls, "LineID");
-    Il2CppClass* obs = find_class_any("CodeStage.AntiCheat.ObscuredTypes", "ObscuredInt");
-    if (lf && obs && il2cpp_field_set_value) {
-        Il2CppMethod* m = find_method_typed(obs, "op_Implicit", 1, "Int32");
-        if (m) {
-            int32_t v = lineID; void* a[1] = { &v }; Il2CppObject* exc = NULL;
-            Il2CppObject* boxed = il2cpp_runtime_invoke(m, NULL, a, &exc);
-            if (boxed) { void* raw = il2cpp_object_unbox(boxed); if (raw) il2cpp_field_set_value(target, lf, raw); }
+
+- (void)applyEquipStats:(Il2CppObject*)one
+                   level:(int)level
+                   count:(int)count
+                 lineID:(int)lineID
+              traitID:(int)traitID
+         reforgeCount:(int)reforgeCount
+               lineIds:(int*)lineIds
+                 rolls:(int*)rolls
+              lineCount:(int)lineCount {
+    if (!one) return;
+    uint8_t* raw = (uint8_t*)one;
+    *(int32_t*)(raw + 0x1C) = level;                       // Level int
+    writeObInt(raw + 0x20, count);                          // Count ObscuredInt
+    writeObInt(raw + 0x38, lineID);                         // LineID (chip)
+    writeObInt(raw + 0x60, reforgeCount);                   // ReforgeCount
+    writeObInt(raw + 0xB0, traitID);                        // TraitID
+    if (lineCount > 0 && lineIds && rolls) {
+        void* idsArr = *(void**)(raw + 0x48);
+        void* rollsArr = *(void**)(raw + 0x50);
+        int32_t n = gearArrLen(idsArr);
+        if (n > 0) {
+            uint8_t* idData = gearArrData(idsArr);
+            uint8_t* rollData = gearArrData(rollsArr);
+            for (int i = 0; i < n; i++) {
+                int v = (i < lineCount) ? lineIds[i] : 0;
+                int r = (i < lineCount) ? rolls[i] : 0;
+                writeObInt(idData + i * 16, v);
+                writeObInt(rollData + i * 16, r);
+            }
         }
     }
-    call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
-    LOG(@"applyGemLine: %d line=%d", itemId, lineID);
+    ERRLOG(@"applyEquipStats done lvl=%d cnt=%d line=%d trait=%d reforge=%d lines=%d", level, count, lineID, traitID, reforgeCount, lineCount);
 }
-- (void)showItemStatsEditor:(int)itemId name:(NSString*)name isGem:(BOOL)isGem {
-    NSString* sub = isGem ? @"Linh Vật" : @"Equip";
-    [self showStatsSheetWithItemId:itemId name:name subtitle:sub numLines:0 isGem:isGem];
-}
+
+
 - (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem {
     (void)numLines;
+    ensure_game_classes();
+    Il2CppObject* save = getsave();
+    Il2CppObject* eqData = save ? call_method(save, gLocalSaveClass, "GetEquips", 0, NULL, NULL) : NULL;
+    Il2CppObject* one = [self findLatestEquip:itemId isGem:isGem eqData:eqData];
+    if (!one) { ERRLOG(@"stats sheet: EquipOne not found for %d", itemId); nqsh_copy_debug_to_clipboard(@"stats sheet: EquipOne not found"); return; }
+    uint8_t* raw = (uint8_t*)one;
+
+    // Read current values
+    int32_t curLevel = *(int32_t*)(raw + 0x1C);
+    int32_t curCount = readObInt(raw + 0x20);
+    int32_t curLine = readObInt(raw + 0x38);
+    int32_t curReforge = readObInt(raw + 0x60);
+    int32_t curTrait = readObInt(raw + 0xB0);
+    void* idsArr = *(void**)(raw + 0x48);
+    void* rollsArr = *(void**)(raw + 0x50);
+    int nLines = gearArrLen(idsArr);
+
+    const NQSHItemRow* r = catalog_item(itemId);
+    int cfgMaxLevel = 100; (void)cfgMaxLevel;
+    NSString* sub2 = [NSString stringWithFormat:@"%@\nLevel/Line/Trait/Reforge hiện tại hiển thị sẵn", subtitle ?: @""];
+
     UIView* ov = [[UIView alloc] initWithFrame:self.view.bounds];
-    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.78];
-    UIView* box = [[UIView alloc] initWithFrame:CGRectMake(16, 160, ov.bounds.size.width - 32, 190)];
-    box.backgroundColor = [UIColor colorWithWhite:0.11 alpha:1]; box.layer.cornerRadius = 14;
-    box.layer.borderWidth = 1; box.layer.borderColor = [UIColor colorWithRed:1.0 green:0.8 blue:0.2 alpha:0.7].CGColor;
-    box.autoresizingMask = UIViewAutoresizingFlexibleWidth; [ov addSubview:box];
-    UILabel* h = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, box.bounds.size.width - 28, 28)];
-    h.text = [NSString stringWithFormat:@"SỬA STATS — %@", name]; h.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
-    h.font = [UIFont boldSystemFontOfSize:14]; h.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:h];
-    UILabel* subL = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, box.bounds.size.width - 28, 20)];
-    subL.text = subtitle; subL.textColor = [UIColor colorWithWhite:0.7 alpha:1]; subL.font = [UIFont systemFontOfSize:11]; subL.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:subL];
-    UILabel* ll = [[UILabel alloc] initWithFrame:CGRectMake(14, 66, 80, 32)];
-    ll.text = isGem ? @"LineID" : @"Level"; ll.textColor = [UIColor whiteColor]; ll.font = [UIFont systemFontOfSize:13]; [box addSubview:ll];
-    UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(96, 66, box.bounds.size.width - 110, 32)];
-    tf.placeholder = @"0"; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-    tf.autocorrectionType = UITextAutocorrectionTypeNo; tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1]; tf.textColor = [UIColor whiteColor];
-    tf.font = [UIFont systemFontOfSize:14]; tf.borderStyle = UITextBorderStyleRoundedRect;
-    tf.text = @"1"; tf.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:tf];
-    UIButton* apply = [UIButton buttonWithType:UIButtonTypeSystem];
-    apply.frame = CGRectMake(14, 108, box.bounds.size.width - 28, 38);
-    apply.backgroundColor = [UIColor colorWithRed:0.2 green:0.55 blue:0.95 alpha:1]; apply.layer.cornerRadius = 8;
-    [apply setTitle:@"Áp dụng" forState:UIControlStateNormal]; [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    apply.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:apply];
+    ov.backgroundColor = [UIColor colorWithWhite:0 alpha:0.80];
+    UIScrollView* scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, ov.bounds.size.width, ov.bounds.size.height - 70)];
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    scroll.alwaysBounceVertical = YES;
+    [ov addSubview:scroll];
+    UILabel* h = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, ov.bounds.size.width - 90, 24)];
+    h.text = [NSString stringWithFormat:@"SỬA STATS — %@", name];
+    h.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
+    h.font = [UIFont boldSystemFontOfSize:14];
+    [scroll addSubview:h];
     UIButton* close = [UIButton buttonWithType:UIButtonTypeSystem];
-    close.frame = CGRectMake(14, 150, box.bounds.size.width - 28, 30);
-    close.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1]; close.layer.cornerRadius = 8;
-    [close setTitle:@"Đóng" forState:UIControlStateNormal]; [close setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    close.autoresizingMask = UIViewAutoresizingFlexibleWidth; [box addSubview:close];
+    close.frame = CGRectMake(ov.bounds.size.width - 74, 2, 66, 30);
+    [close setTitle:@"Đóng" forState:UIControlStateNormal];
+    [scroll addSubview:close];
+    UILabel* subL = [[UILabel alloc] initWithFrame:CGRectMake(14, 30, ov.bounds.size.width - 28, 30)];
+    subL.text = sub2; subL.numberOfLines = 2; subL.textColor = [UIColor colorWithWhite:0.7 alpha:1]; subL.font = [UIFont systemFontOfSize:11];
+    [scroll addSubview:subL];
+
+    CGFloat y = 66;
+    NSMutableArray* fields = [NSMutableArray array];
+    NSMutableArray* labels = [NSMutableArray array];
+
+    void (^addRow)(NSString*, NSString*, int, int) = ^void(NSString* label, NSString* val, int tagBase, int maxV) {
+        UILabel* l = [[UILabel alloc] initWithFrame:CGRectMake(12, y + 4, 150, 28)];
+        l.text = label; l.textColor = [UIColor whiteColor]; l.font = [UIFont systemFontOfSize:12];
+        [scroll addSubview:l];
+        UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(168, y, ov.bounds.size.width - 182, 30)];
+        tf.text = val; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo; tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.backgroundColor = [UIColor colorWithWhite:0.17 alpha:1]; tf.textColor = [UIColor whiteColor];
+        tf.font = [UIFont systemFontOfSize:13]; tf.borderStyle = UITextBorderStyleRoundedRect;
+        tf.tag = tagBase; tf.placeholder = [NSString stringWithFormat:@"max %d", maxV];
+        [scroll addSubview:tf];
+        [fields addObject:tf];
+        y += 36;
+    };
+
+    [labels addObject:@"Level"];
+    addRow(@"Level", [NSString stringWithFormat:@"%d", curLevel], 4000, 9999);
+    addRow(@"Count", [NSString stringWithFormat:@"%d", curCount], 4001, 999999);
+    addRow(@"LineID (chip)", [NSString stringWithFormat:@"%d", curLine], 4002, 9999);
+    addRow(@"TraitID", [NSString stringWithFormat:@"%d", curTrait], 4003, 9999);
+    addRow(@"ReforgeCount", [NSString stringWithFormat:@"%d", curReforge], 4004, 999);
+
+    if (!isGem && nLines > 0) {
+        uint8_t* idData = gearArrData(idsArr);
+        uint8_t* rollData = gearArrData(rollsArr);
+        UILabel* lh = [[UILabel alloc] initWithFrame:CGRectMake(12, y, 200, 22)];
+        lh.text = [NSString stringWithFormat:@"GEAR LINES (%d) — ID + Roll", nLines];
+        lh.textColor = [UIColor colorWithRed:0.5 green:0.85 blue:1.0 alpha:1]; lh.font = [UIFont boldSystemFontOfSize:12];
+        [scroll addSubview:lh]; y += 26;
+        for (int i = 0; i < nLines; i++) {
+            int lv = readObInt(idData + i * 16);
+            int rv = readObInt(rollData + i * 16);
+            UILabel* ll = [[UILabel alloc] initWithFrame:CGRectMake(12, y + 4, 90, 26)];
+            ll.text = [NSString stringWithFormat:@"Line %d", i + 1];
+            ll.textColor = [UIColor whiteColor]; ll.font = [UIFont systemFontOfSize:11];
+            [scroll addSubview:ll];
+            UITextField* idf = [[UITextField alloc] initWithFrame:CGRectMake(104, y, 80, 28)];
+            idf.text = [NSString stringWithFormat:@"%d", lv];
+            idf.keyboardType = UIKeyboardTypeNumbersAndPunctuation; idf.borderStyle = UITextBorderStyleRoundedRect;
+            idf.backgroundColor = [UIColor colorWithWhite:0.17 alpha:1]; idf.textColor = [UIColor whiteColor];
+            idf.font = [UIFont systemFontOfSize:12]; idf.tag = 5000 + i * 2;
+            [scroll addSubview:idf];
+            UITextField* rf = [[UITextField alloc] initWithFrame:CGRectMake(190, y, 80, 28)];
+            rf.text = [NSString stringWithFormat:@"%d", rv];
+            rf.keyboardType = UIKeyboardTypeNumbersAndPunctuation; rf.borderStyle = UITextBorderStyleRoundedRect;
+            rf.backgroundColor = [UIColor colorWithWhite:0.17 alpha:1]; rf.textColor = [UIColor whiteColor];
+            rf.font = [UIFont systemFontOfSize:12]; rf.tag = 5001 + i * 2;
+            [scroll addSubview:rf];
+            [fields addObject:idf]; [fields addObject:rf];
+            y += 34;
+        }
+    }
+
+    UIButton* apply = [UIButton buttonWithType:UIButtonTypeSystem];
+    apply.frame = CGRectMake(12, y + 8, ov.bounds.size.width - 24, 42);
+    apply.backgroundColor = [UIColor colorWithRed:0.2 green:0.55 blue:0.95 alpha:1];
+    apply.layer.cornerRadius = 8;
+    [apply setTitle:@"ÁP DỤNG STATS" forState:UIControlStateNormal];
+    [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [scroll addSubview:apply];
+    y += 60;
+    scroll.contentSize = CGSizeMake(ov.bounds.size.width, y);
+
     NQSHChooser* ctx = [[NQSHChooser alloc] init]; ctx.overlay = ov;
     [self.view addSubview:ov];
     objc_setAssociatedObject(self.view, "nqsh_input_ctx", ctx, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     NQSHBlockHolder* applyH = [[NQSHBlockHolder alloc] init];
     applyH.block = ^{
-        int v = [tf.text intValue];
-        if (isGem) [self applyGemLine:itemId lineID:v]; else [self applyEquipLevel:itemId level:v < 1 ? 1 : v];
+        int lvl = [((UITextField*)fields[0]).text intValue];
+        int cnt = [((UITextField*)fields[1]).text intValue];
+        int lid = [((UITextField*)fields[2]).text intValue];
+        int tid = [((UITextField*)fields[3]).text intValue];
+        int rfc = [((UITextField*)fields[4]).text intValue];
+        int lc = (int)nLines;
+        int lids[8] = {0}; int rolls[8] = {0};
+        if (!isGem && lc > 0) {
+            for (int i = 0; i < lc && i < 8; i++) {
+                UITextField* a = (UITextField*)[scroll viewWithTag:5000 + i * 2];
+                UITextField* b = (UITextField*)[scroll viewWithTag:5001 + i * 2];
+                lids[i] = a ? [a.text intValue] : 0;
+                rolls[i] = b ? [b.text intValue] : 0;
+            }
+        }
+        [self applyEquipStats:one level:(lvl < 1 ? 1 : lvl) count:(cnt < 1 ? 1 : cnt) lineID:lid traitID:tid reforgeCount:rfc lineIds:lids rolls:rolls lineCount:(isGem ? 0 : lc)];
+        call_method(eqData, il2cpp_object_get_class(eqData), "SaveEquipData", 0, NULL, NULL);
         [ov removeFromSuperview];
-        [self toast:[NSString stringWithFormat:@"Đã cập nhật stats cho %d", itemId]];
+        [self toast:[NSString stringWithFormat:@"Đã áp dụng stats cho %d", itemId]];
     };
     objc_setAssociatedObject(apply, "nqsh_block", applyH, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [apply addTarget:self action:@selector(onButtonTap:) forControlEvents:UIControlEventTouchUpInside];
