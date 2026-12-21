@@ -507,9 +507,6 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
 }
 
 // --- items / grants ---------------------------------------------------------
-static Il2CppClass* find_dropdata_class(void);
-static Il2CppObject* create_dropdata(int itemId, int count);
-
 static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* name, int argc, const char* paramContains, const char* returnContains) {
     if (!klass) return NULL;
     if (!il2cpp_method_get_name) DLSYM_FN(il2cpp_method_get_name);
@@ -631,104 +628,6 @@ static BOOL add_item(int itemId, int count) {
     return add_item_direct(itemId, count);
 }
 
-static Il2CppClass* find_dropdata_class(void) {
-    ensure_images();
-    // Fast path: metadata usage slot for DropModel.DropData (off_6EA6548) holds Il2CppClass* once game initialized it.
-    if (gUnityBase) {
-        void** slot = (void**)(gUnityBase + 0x6EA6548);
-        Il2CppClass* g = (Il2CppClass*)(*slot);
-        if (g) {
-            const char* gn = il2cpp_class_get_name ? il2cpp_class_get_name(g) : NULL;
-            if (gn && (strstr(gn, "DropData") || il2cpp_class_get_field_from_name(g, "type"))) {
-                LOG(@"find_dropdata_class global slot: %p name=%s", g, gn);
-                return g;
-            }
-            LOG(@"find_dropdata_class global slot invalid ptr=%p", g);
-        } else {
-            LOG(@"find_dropdata_class global slot null");
-        }
-    }
-    if (!gAssemblyImage) return NULL;
-    Il2CppClass* c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropModel.DropData");
-    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropModel.DropData");
-    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool.DropModel", "DropData");
-    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropData");
-    if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropData");
-    if (!c && il2cpp_image_get_class_count && il2cpp_image_get_class) {
-        size_t cnt = il2cpp_image_get_class_count(gAssemblyImage);
-        ERRLOG(@"find_dropdata_class: scanning %zu classes", cnt);
-        for (size_t i = 0; i < cnt; i++) {
-            Il2CppClass* k = il2cpp_image_get_class(gAssemblyImage, i);
-            if (!k) continue;
-            const char* kn = il2cpp_class_get_name ? il2cpp_class_get_name(k) : NULL;
-            const char* ns = il2cpp_class_get_namespace ? il2cpp_class_get_namespace(k) : "";
-            if (!kn) continue;
-            if (strstr(kn, "DropData")) {
-                BOOL hasType = il2cpp_class_get_field_from_name(k, "type") != NULL;
-                BOOL hasId = il2cpp_class_get_field_from_name(k, "id") != NULL;
-                BOOL hasCount = il2cpp_class_get_field_from_name(k, "count") != NULL;
-                ERRLOG(@"find_dropdata_class candidate: ns='%s' name='%s' fields(t/i/c)=%d/%d/%d", ns ? ns : "", kn, hasType, hasId, hasCount);
-                if (hasType && hasId && hasCount) {
-                    // verify this is DropModel nested (ns TableTool preferred)
-                    if ((ns && strcmp(ns, "TableTool") == 0) || strstr(kn, "DropModel.DropData") || !c) c = k;
-                    if ((ns && strcmp(ns, "TableTool") == 0) || strstr(kn, "DropModel.DropData")) break;
-                }
-            }
-        }
-    }
-    if (!c) {
-        const char* names[] = { "DropModel.DropData", "DropData" };
-        const char* nss[] = { "", "TableTool", "TableTool.DropModel" };
-        for (size_t i = 0; i < 3 && !c; i++) {
-            for (size_t j = 0; j < 2 && !c; j++) c = il2cpp_class_from_name(gAssemblyImage, nss[i], names[j]);
-        }
-    }
-    if (!c) {
-        if (!il2cpp_domain_get) resolve_il2cpp();
-        Il2CppDomain* dom = il2cpp_domain_get();
-        size_t n = 0; const Il2CppAssembly** asms = il2cpp_domain_get_assemblies(dom, &n);
-        for (size_t i = 0; i < n && !c; i++) {
-            Il2CppImage* img = il2cpp_assembly_get_image(asms[i]);
-            c = il2cpp_class_from_name(img, "", "DropModel.DropData");
-            if (!c) c = il2cpp_class_from_name(img, "TableTool", "DropModel.DropData");
-            if (!c) c = il2cpp_class_from_name(img, "TableTool.DropModel", "DropData");
-            if (!c) c = il2cpp_class_from_name(img, "", "DropData");
-        }
-    }
-    ERRLOG(@"find_dropdata_class: %p", c);
-    return c;
-}
-
-static Il2CppObject* create_dropdata(int itemId, int count) {
-    Il2CppClass* dd = find_dropdata_class();
-    if (!dd) { ERRLOG(@"DropData class not found"); return NULL; }
-    if (!il2cpp_object_new) { ERRLOG(@"il2cpp_object_new missing"); return NULL; }
-    Il2CppObject* obj = il2cpp_object_new(dd);
-    if (!obj) { ERRLOG(@"DropData alloc failed"); return NULL; }
-    if (il2cpp_class_get_name) ERRLOG(@"create_dropdata class=%s ns=%s", il2cpp_class_get_name(dd), il2cpp_class_get_namespace ? il2cpp_class_get_namespace(dd) : "?");
-    // Call parameterless ctor (also initializes runtime fields)
-    Il2CppMethod* ctor = il2cpp_class_get_method_from_name(dd, ".ctor", 0);
-    if (ctor) { Il2CppObject* ex = NULL; il2cpp_runtime_invoke(ctor, obj, NULL, &ex); }
-    int32_t type = 3, id = itemId, cnt = count > 0 ? count : 1;
-    Il2CppField* ft = il2cpp_class_get_field_from_name(dd, "type");
-    Il2CppField* fi = il2cpp_class_get_field_from_name(dd, "id");
-    Il2CppField* fc = il2cpp_class_get_field_from_name(dd, "count");
-    ERRLOG(@"DropData fields: type=%p id=%p count=%p", ft, fi, fc);
-    if (ft && fi && fc) {
-        il2cpp_field_set_value(obj, ft, &type);
-        il2cpp_field_set_value(obj, fi, &id);
-        il2cpp_field_set_value(obj, fc, &cnt);
-    } else {
-        // Known IL2CPP layout from dump.cs: PropType type @0x10, int id @0x14, int count @0x18.
-        uint8_t* raw = (uint8_t*)obj;
-        memcpy(raw + 0x10, &type, 4);
-        memcpy(raw + 0x14, &id, 4);
-        memcpy(raw + 0x18, &cnt, 4);
-        ERRLOG(@"DropData fields via raw offsets (0x10/0x14/0x18)");
-    }
-    LOG(@"create_dropdata type=%d id=%d count=%d", type, id, cnt);
-    return obj;
-}
 
 
 static BOOL grant_avatar(int ident) {
