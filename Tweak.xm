@@ -530,39 +530,33 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
     return NULL;
 }
 
-// Add item to PATROL BAG (hòm tuần tra) instead of directly to player inventory.
-// Game flow: LocalSave.get_mPatrol() -> LocalSave.PatrolData
-//            -> PatrolData.AddItem(DropData item, bool refresh) adds into PatrolData.Items dictionary (key=item.id).
-static BOOL add_item_to_patrol(int itemId, int count) {
+// Add item/equip/gem DIRECTLY to player inventory.
+// Official game flow: LocalSave.AddProp(DropModel.DropData item) -> creates EquipOne and calls EquipData.AddEquipInternal(one, source=0).
+static BOOL add_item_direct(int itemId, int count) {
     if (itemId <= 0) return NO;
     ensure_game_classes();
     Il2CppObject* save = getsave();
-    if (!save || !gLocalSaveClass) { ERRLOG(@"add_item_to_patrol: save/LocalSave null"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
+    if (!save || !gLocalSaveClass) { ERRLOG(@"add_item_direct: save null"); return NO; }
     int cnt = count > 0 ? count : 1;
-    ERRLOG(@"add_item_to_patrol start item=%d count=%d save=%p", itemId, cnt, save);
-    // 1) get LocalSave.mPatrol
-    Il2CppMethod* pm = il2cpp_class_get_method_from_name(gLocalSaveClass, "get_mPatrol", 0);
-    if (!pm) { ERRLOG(@"get_mPatrol not found"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
-    Il2CppObject* exc = NULL;
-    Il2CppObject* patrol = il2cpp_runtime_invoke(pm, save, NULL, &exc);
-    if (exc || !patrol) { ERRLOG(@"mPatrol null exc=%p", exc); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
-    ERRLOG(@"mPatrol=%p class=%s", patrol, il2cpp_class_get_name(il2cpp_object_get_class(patrol)));
-    // 2) build DropData { type=3, id=itemId, count=cnt }
-    Il2CppObject* drop = create_dropdata(itemId, cnt);
-    if (!drop) { ERRLOG(@"create_dropdata failed"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
-    ERRLOG(@"drop=%p class=%s", drop, il2cpp_class_get_name(il2cpp_object_get_class(drop)));
-    // 3) PatrolData.AddItem(DropData, bool refresh)
-    Il2CppClass* pcls = il2cpp_object_get_class(patrol);
-    Il2CppMethod* am = find_method_by_paramtype(pcls, "AddItem", 2, "DropData", NULL);
-    if (!am) { ERRLOG(@"PatrolData.AddItem(DropData,bool) not found"); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
-    uint8_t refresh = 1;
-    void* a[2] = { &drop, &refresh };
-    exc = NULL;
-    il2cpp_runtime_invoke(am, patrol, a, &exc);
-    LOG(@"PatrolData.AddItem id=%d x%d exc=%p", itemId, cnt, exc);
-    if (exc) { ERRLOG(@"PatrolData.AddItem exception exc=%p", exc); nqsh_copy_debug_to_clipboard(@"add_item failed"); return NO; }
-    // AddItem(refresh=true) already called LocalSaveBase.Refresh internally.
-    return YES;
+    ERRLOG(@"add_item_direct start item=%d count=%d save=%p", itemId, cnt, save);
+    BOOL anyOk = NO;
+    for (int i = 0; i < cnt; i++) {
+        Il2CppObject* drop = create_dropdata(itemId, 1);
+        if (!drop) { ERRLOG(@"add_item_direct: create_dropdata failed at %d", i); break; }
+        Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
+        if (!addProp) { ERRLOG(@"add_item_direct: AddProp(DropData) not found"); break; }
+        void* a2[1] = { &drop };
+        Il2CppObject* exc = NULL;
+        il2cpp_runtime_invoke(addProp, save, a2, &exc);
+        if (exc) { ERRLOG(@"add_item_direct: AddProp exception exc=%p at %d", exc, i); break; }
+        anyOk = YES;
+    }
+    LOG(@"add_item_direct(%d,%d) -> %d", itemId, cnt, anyOk ? 1 : 0);
+    return anyOk;
+}
+
+static BOOL add_item(int itemId, int count) {
+    return add_item_direct(itemId, count);
 }
 
 static Il2CppClass* find_dropdata_class(void) {
@@ -664,9 +658,6 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
     return obj;
 }
 
-static BOOL add_item(int itemId, int count) {
-    return add_item_to_patrol(itemId, count);
-}
 
 static BOOL grant_avatar(int ident) {
     Il2CppObject* save = getsave();
@@ -1932,11 +1923,17 @@ static NSArray* catalog_lines(NSString* blob) {
     }];
 }
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail {
+    const NQSHItemRow* row = catalog_item(itemId);
+    BOOL editable = row && (row->pt == 0 || row->pt == 11);
     [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Thêm vào kho" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         BOOL ok = add_item(itemId, cnt);
         [self toast:[NSString stringWithFormat:@"%@ %@ x%d", ok ? @"Đã thêm" : @"LỖI thêm", name, cnt]];
-        nqsh_copy_debug_to_clipboard(ok ? @"add_item OK (log)" : @"add_item FAILED");
+        if (!ok) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
+        if (ok && editable) {
+            NSString* kind = (row->pt == 11) ? @"Linh Vật" : @"Equip";
+            [self showStatsSheetWithItemId:itemId name:name subtitle:kind numLines:0 isGem:(row->pt == 11)];
+        }
     }];
 }
 - (void)promptManualItem {
@@ -1951,7 +1948,12 @@ static NSArray* catalog_lines(NSString* blob) {
         BOOL ok2 = add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
         [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@)", ok2 ? @"Đã thêm" : @"LỖI thêm", iid, cnt, nm ?: @"?"]];
-        nqsh_copy_debug_to_clipboard(ok2 ? @"add_item OK (log)" : @"add_item FAILED");
+        if (!ok2) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
+        const NQSHItemRow* row2 = catalog_item(iid);
+        if (ok2 && row2 && (row2->pt == 0 || row2->pt == 11)) {
+            NSString* kind2 = (row2->pt == 11) ? @"Linh Vật" : @"Equip";
+            [self showStatsSheetWithItemId:iid name:nm ?: [NSString stringWithFormat:@"%d", iid] subtitle:kind2 numLines:0 isGem:(row2->pt == 11)];
+        }
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -1962,8 +1964,9 @@ static NSArray* catalog_lines(NSString* blob) {
     if (!eqData) return NULL;
     Il2CppClass* eqClass = il2cpp_object_get_class(eqData);
     const char* listMethod = isGem ? "GetHaveChips" : "GetHaveEquips";
-    uint8_t noWear = 0; void* la[1] = { &noWear };
-    Il2CppObject* list = call_method(eqData, eqClass, listMethod, 1, la, NULL);
+    uint8_t noWear = 0, includeLocked = 1;
+    void* la[2] = { &noWear, &includeLocked };
+    Il2CppObject* list = call_method(eqData, eqClass, listMethod, 2, la, NULL);
     if (!list) return NULL;
     void* itemsArr = *(void**)((uint8_t*)list + 0x10);
     int32_t size = *(int32_t*)((uint8_t*)list + 0x18);
