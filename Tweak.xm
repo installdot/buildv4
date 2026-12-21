@@ -589,7 +589,6 @@ static Il2CppObject* get_special_pack_record(int recId) {
 
 static BOOL buy_via_special_pack_type(int rewardType, int rewardId, int count) {
     if (rewardId <= 0) return NO;
-    (void)kBuyConfigBlob; // embedded full buy-config data (rewardType|rewardId|name|category|extra)
     ensure_game_classes();
     Il2CppObject* save = getsave();
     if (!save) return NO;
@@ -1290,7 +1289,7 @@ static const char* kCatalogAVATARS =
     "9105|Avatar 9105|4\n"
     "12|Avatar 12|2";
 
-static const char* kBuyConfigBlob =
+static const char* kBuyConfigBlob __attribute__((unused)) =
     "1|1|B\341\272\241c|Ti\341\273\201n t\341\273\207|Gold\n"
     "1|2|V\303\240ng|Ti\341\273\201n t\341\273\207|Diamond\n"
     "1|3|L\306\260\306\241ng Th\341\272\243o|Ti\341\273\201n t\341\273\207|Key\n"
