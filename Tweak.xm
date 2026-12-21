@@ -72,7 +72,7 @@ static Il2CppString* (*il2cpp_string_new)(const char*);
 static void* (*il2cpp_object_unbox)(Il2CppObject*);
 static Il2CppField* (*il2cpp_class_get_field_from_name)(Il2CppClass*, const char*);
 static Il2CppObject* (*il2cpp_field_get_value_object)(Il2CppField*, Il2CppObject*);
-static void (*il2cpp_field_get_value)(Il2CppField*, void*, void*);
+static void (*il2cpp_field_get_value)(Il2CppObject*, Il2CppField*, void*);
 static Il2CppClass* (*il2cpp_object_get_class)(Il2CppObject*);
 static Il2CppType* (*il2cpp_class_get_type)(Il2CppClass*);
 static Il2CppObject* (*il2cpp_type_get_object)(const Il2CppType*);
@@ -520,7 +520,15 @@ static Il2CppObject* get_special_pack_record(int recId) {
     // metadata usage slot 0x6EC9F90 holds MethodInfo* for Singleton<ConfigManager>.get_Instance (used by ShopSpecialPackData.GetLimitLeft).
     // Function RVA 0x38CBA78 = Singleton<object>$$get_Instance (shared generic impl).
     if (gUnityBase) {
-        void* methodInfo = *(void**)(gUnityBase + 0x6EC9F90);
+        void** slot = (void**)(gUnityBase + 0x6EC9F90);
+        // Resolve the metadata usage slot first (encoded 0xc004061b until initialized; the game does this lazily).
+        if (((uintptr_t)*slot & 1ULL) != 0) {
+            typedef void (*InitUsageFn)(void**);
+            InitUsageFn initUsage = (InitUsageFn)(gUnityBase + 0xE2525C);
+            initUsage(slot);
+            ERRLOG(@"metadata usage slot resolved: %p -> %p", slot, *slot);
+        }
+        void* methodInfo = *slot;
         if (methodInfo) {
             typedef Il2CppObject* (*GetInstFn)(const void*);
             GetInstFn fn = (GetInstFn)(gUnityBase + 0x38CBA78);
@@ -563,6 +571,27 @@ static Il2CppObject* get_special_pack_record(int recId) {
     return rec;
 }
 
+
+static void ensure_special_pack_data_ready(void) {
+    Il2CppObject* save = getsave();
+    if (!save || !gLocalSaveClass) return;
+    Il2CppField* df = il2cpp_class_get_field_from_name(gLocalSaveClass, "mShopSpecialPackData");
+    if (!df) { ERRLOG(@"mShopSpecialPackData field not found"); return; }
+    Il2CppObject* pd = il2cpp_field_get_value_object(df, save);
+    if (!pd) { ERRLOG(@"ShopSpecialPackData null"); return; }
+    Il2CppClass* pcls = il2cpp_object_get_class(pd);
+    const char* tsNames[3] = { "TimestampReset_Daily", "TimestampReset_Weekly", "TimestampReset_Monthly" };
+    const char* mNames[3] = { "ResetDaily", "ResetWeekly", "ResetMonthly" };
+    int64_t zero = 0;
+    for (int i = 0; i < 3; i++) {
+        Il2CppField* tf = il2cpp_class_get_field_from_name(pcls, tsNames[i]);
+        if (tf) il2cpp_field_set_value(pd, tf, &zero);
+        Il2CppMethod* rm = il2cpp_class_get_method_from_name(pcls, mNames[i], 0);
+        if (rm) { Il2CppObject* exc = NULL; il2cpp_runtime_invoke(rm, pd, NULL, &exc); if (exc) ERRLOG(@"%s exc=%p", mNames[i], exc); }
+    }
+    ERRLOG(@"ShopSpecialPackData dicts reset (limits refreshed, dictionaries non-null)");
+}
+
 static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
     if (rewardId <= 0) return NO;
     // TDShopSpecialPackItem.UpdateView renders RewardString through DropModel + PropOneEquip.
@@ -576,19 +605,32 @@ static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
     int cnt = count > 0 ? count : 1;
     Il2CppObject* rec = get_special_pack_record(1);
     if (!rec) { ERRLOG(@"special pack record 1 not found"); nqsh_copy_debug_to_clipboard(@"special pack missing"); return NO; }
+    ensure_special_pack_data_ready();
     Il2CppClass* rcls = il2cpp_object_get_class(rec);
-    int32_t recId = 1, shopType = 1, purchaseType = 3, limit = 999, price = 1, unlockChapter = 0;
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "ID"), &recId);
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "ShopType"), &shopType);
+    int32_t purchaseType = 3, limit = 999, price = 1;
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "PurchaseType"), &purchaseType);
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Limit"), &limit);
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Price"), &price);
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "UnlockChapter"), &unlockChapter);
     NSString* reward = [NSString stringWithFormat:@"%d,%d,%d", rewardType, rewardId, cnt];
     Il2CppString* rs = istr(reward);
     Il2CppField* rf = il2cpp_class_get_field_from_name(rcls, "RewardString");
-    if (rf && rs) il2cpp_field_set_value(rec, rf, &rs);
-    ERRLOG(@"PATCH SHOP CONFIG: ID=1 ShopType=1 PurchaseType=3 Limit=999 Price=1 UnlockChapter=0 RewardString=%@", reward);
+    if (rf) {
+        Il2CppObject* old = il2cpp_field_get_value_object(rf, rec);
+        ERRLOG(@"old RewardString=%@ -> new=%@ (rec=%p)", old ? nsstr((Il2CppString*)old) : @"(null)", reward, rec);
+        if (rs) il2cpp_field_set_value(rec, rf, &rs);
+    } else ERRLOG(@"RewardString field not found");
+    // Read back to verify
+    int32_t rbPT = 0, rbLimit = 0, rbPrice = 0;
+    Il2CppField* fpt = il2cpp_class_get_field_from_name(rcls, "PurchaseType");
+    Il2CppField* flim = il2cpp_class_get_field_from_name(rcls, "Limit");
+    Il2CppField* fpri = il2cpp_class_get_field_from_name(rcls, "Price");
+    if (fpt) il2cpp_field_get_value(rec, fpt, &rbPT);
+    if (flim) il2cpp_field_get_value(rec, flim, &rbLimit);
+    if (fpri) il2cpp_field_get_value(rec, fpri, &rbPrice);
+    Il2CppObject* rbStr = rf ? il2cpp_field_get_value_object(rf, rec) : NULL;
+    ERRLOG(@"PATCH SHOP CONFIG: rec=%p cls=%s PurchaseType=%d Limit=%d Price=%d RewardString=%@ (want %@)",
+           rec, il2cpp_class_get_name(rcls), rbPT, rbLimit, rbPrice,
+           rbStr ? nsstr((Il2CppString*)rbStr) : @"(null)", reward);
     LOG(@"shop config patched: RewardString=%@", reward);
     return YES;
 }
@@ -2571,7 +2613,7 @@ static uint8_t* gearArrData(void* arr) { return arr ? (uint8_t*)arr + 0x20 : NUL
         Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
         if (!o) continue;
         int32_t eid = 0; Il2CppField* f = il2cpp_class_get_field_from_name(il2cpp_object_get_class(o), "EquipID");
-        if (f && il2cpp_field_get_value) { il2cpp_field_get_value(f, o, &eid); if (eid == itemId) {
+        if (f && il2cpp_field_get_value) { il2cpp_field_get_value(o, f, &eid); if (eid == itemId) {
             uint64_t row = *(uint64_t*)((uint8_t*)o + 0x10);
             if (!best || row > bestRow) { best = o; bestRow = row; }
         } }
