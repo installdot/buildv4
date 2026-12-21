@@ -507,25 +507,6 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
 }
 
 // --- items / grants ---------------------------------------------------------
-static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* name, int argc, const char* paramContains, const char* returnContains) {
-    if (!klass) return NULL;
-    if (!il2cpp_method_get_name) DLSYM_FN(il2cpp_method_get_name);
-    void* iter = NULL;
-    Il2CppMethod* m;
-    while ((m = (Il2CppMethod*)il2cpp_class_get_methods(klass, &iter))) {
-        const char* mn = il2cpp_method_get_name(m);
-        if (!mn || strcmp(mn, name) != 0) continue;
-        if ((int)il2cpp_method_get_param_count(m) != argc) continue;
-        BOOL ok = YES;
-        if (paramContains && argc > 0) {
-            const Il2CppType* pt = il2cpp_method_get_param(m, 0);
-            char* tn = il2cpp_type_get_name(pt);
-            ok = (tn && strstr(tn, paramContains) != NULL);
-        }
-        if (ok) return m;
-    }
-    return NULL;
-}
 
 // Add item/equip/gem DIRECTLY to player inventory.
 // Official game flow: LocalSave.AddProp(DropModel.DropData item) -> creates EquipOne and calls EquipData.AddEquipInternal(one, source=0).
@@ -584,16 +565,15 @@ static Il2CppObject* get_special_pack_record(int recId) {
     return rec;
 }
 
-static BOOL buy_via_special_pack_type(int rewardType, int rewardId, int count) {
+static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
     if (rewardId <= 0) return NO;
     ensure_game_classes();
-    Il2CppObject* save = getsave();
-    if (!save) return NO;
     int cnt = count > 0 ? count : 1;
     Il2CppObject* rec = get_special_pack_record(1);
     if (!rec) { ERRLOG(@"special pack record 1 not found"); nqsh_copy_debug_to_clipboard(@"special pack missing"); return NO; }
     Il2CppClass* rcls = il2cpp_object_get_class(rec);
-    int32_t shopType = 1, purchaseType = 3, limit = 999, price = 1, unlockChapter = 0;
+    int32_t recId = 1, shopType = 1, purchaseType = 3, limit = 999, price = 1, unlockChapter = 0;
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "ID"), &recId);
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "ShopType"), &shopType);
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "PurchaseType"), &purchaseType);
     il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Limit"), &limit);
@@ -603,24 +583,14 @@ static BOOL buy_via_special_pack_type(int rewardType, int rewardId, int count) {
     Il2CppString* rs = istr(reward);
     Il2CppField* rf = il2cpp_class_get_field_from_name(rcls, "RewardString");
     if (rf && rs) il2cpp_field_set_value(rec, rf, &rs);
-    ERRLOG(@"patched special pack record: ID=1 ShopType=1 PurchaseType=3 Limit=999 Price=1 RewardString=%@", reward);
-    // Call ShopDiamondPurchase.TryBuy(record, count=1, context=14) — game workflow: checks limit & diamond, deducts 1 Diamond, AddIDCount, GrantSeeded(RewardString)
-    Il2CppClass* sdp = find_class("", "ShopDiamondPurchase");
-    if (!sdp) sdp = find_class("ShopDiamondPurchase", "ShopDiamondPurchase");
-    if (!sdp) { ERRLOG(@"ShopDiamondPurchase class not found"); return NO; }
-    Il2CppMethod* tryM = find_method_by_paramtype(sdp, "TryBuy", 3, "ConfigTDShopSpecialPackRecord", NULL);
-    if (!tryM) tryM = il2cpp_class_get_method_from_name(sdp, "TryBuy", 3);
-    if (!tryM) { ERRLOG(@"ShopDiamondPurchase.TryBuy(3) not found"); return NO; }
-    int32_t buyCount = 1, context = 14;
-    void* a[3] = { &rec, &buyCount, &context };
-    Il2CppObject* exc = NULL;
-    Il2CppObject* r = il2cpp_runtime_invoke(tryM, NULL, a, &exc);
-    BOOL ok = r ? (*(uint8_t*)il2cpp_object_unbox(r)) != 0 : NO;
-    ERRLOG(@"ShopDiamondPurchase.TryBuy -> exc=%p ok=%d (price=1 diamond, qty=%d)", exc, ok, cnt);
-    if (!ok) nqsh_copy_debug_to_clipboard(@"special pack TryBuy failed");
-    return ok;
+    ERRLOG(@"PATCH SHOP CONFIG: ID=1 ShopType=1 PurchaseType=3 Limit=999 Price=1 UnlockChapter=0 RewardString=%@", reward);
+    LOG(@"shop config patched: RewardString=%@", reward);
+    return YES;
 }
 
+static BOOL add_item_direct(int itemId, int count) {
+    return patch_shop_config(3, itemId, count);
+}
 static BOOL add_item_direct(int itemId, int count) {
     return buy_via_special_pack_type(3, itemId, count);
 }
@@ -1737,6 +1707,36 @@ static const char* kBuyConfigBlob __attribute__((unused)) =
     "16|121|Th\341\273\221ng So\303\241i Tranh H\303\271ng|Danh hi\341\273\207u|5\n"
     "16|122|Th\341\273\221ng So\303\241i M\303\271a|Danh hi\341\273\207u|5\n";
 
+typedef struct { int rtype; int rid; char* name; char* cat; char* extra; } NQSHBuyRow;
+static NQSHBuyRow* gBuyRows = NULL;
+static int gBuyRowCount = 0;
+static void load_buy_config(void) {
+    if (gBuyRowCount) return;
+    int cap = 1024;
+    gBuyRows = (NQSHBuyRow*)calloc(cap, sizeof(NQSHBuyRow));
+    const char* p = kBuyConfigBlob;
+    while (p && *p) {
+        const char* nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char* line = (char*)malloc(len + 1);
+        memcpy(line, p, len); line[len] = 0;
+        char* f[5]; int nf = 0; char* cur = line;
+        while (nf < 5) { f[nf++] = cur; char* sep = strchr(cur, '|'); if (!sep) break; *sep = 0; cur = sep + 1; }
+        if (nf >= 4 && gBuyRowCount < cap) {
+            NQSHBuyRow* r = &gBuyRows[gBuyRowCount++];
+            r->rtype = atoi(f[0]);
+            r->rid = atoi(f[1]);
+            r->name = strdup(f[2]);
+            r->cat = strdup(f[3]);
+            r->extra = strdup(nf > 4 ? f[4] : "");
+        }
+        free(line);
+        if (!nl) break;
+        p = nl + 1;
+    }
+    LOG(@"buy config rows loaded: %d", gBuyRowCount);
+}
+
 typedef struct {
     int id;
     char* name;
@@ -1887,6 +1887,10 @@ enum {
 - (void)chooseAllCurrencyInput;
 - (void)chooseItem;
 - (void)chooseItemTab:(NSInteger)tab;
+- (void)chooseShopConfig;
+- (void)chooseShopConfigCategory:(NSInteger)cat;
+- (void)showShopConfigQty:(NSDictionary*)row;
+- (void)promptManualShopConfig;
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail;
 - (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem;
 - (void)promptManualItem;
@@ -2146,9 +2150,9 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"currency_all" title:@"Edit tất cả tiền tệ" detail:@"Nhập số cho từng loại trong 1 bảng"]];
     [self addSection:@"TIỀN TỆ" rows:rows];
     rows = [NSMutableArray array];
-    [rows addObject:[self row:@"item" title:@"Mua Item (1 Vàng)" detail:@"Mua item giá 1 Vàng (mảnh, bản vẽ, nguyên liệu, quặng)"]];
-    [rows addObject:[self row:@"item_id" title:@"Nhập ID thủ công" detail:@"Nhập ID + số lượng"]];
-    [self addSection:@"VẬT PHẨM" rows:rows];
+    [rows addObject:[self row:@"shop_config" title:@"Chỉnh Shop Config (RewardString)" detail:@"Chọn loại: tiền tệ / trang bị / linh vật / mảnh / bản vẽ / avatar / khung / danh hiệu"]];
+    [rows addObject:[self row:@"shop_config_manual" title:@"Nhập RewardString thủ công" detail:@"type,id,count → ghi vào ConfigTDShopSpecialPack ID 1"]];
+    [self addSection:@"SHOP CONFIG (Giá 1 Vàng, Limit 999)" rows:rows];
     rows = [NSMutableArray array];
     [rows addObject:[self row:@"grant_title" title:@"Danh hiệu (Title)" detail:@"Chọn ID → nhập số lần"]];
     [rows addObject:[self row:@"grant_frame" title:@"Khung hồ sơ (Frame)" detail:@"Chọn ID → nhập số lần"]];
@@ -2188,8 +2192,8 @@ static NSArray* catalog_lines(NSString* blob) {
     NSString* kind = r[@"kind"];
     if ([kind isEqualToString:@"currency"]) [self chooseCurrency];
     else if ([kind isEqualToString:@"currency_all"]) [self chooseAllCurrencyInput];
-    else if ([kind isEqualToString:@"item"]) [self chooseItem];
-    else if ([kind isEqualToString:@"item_id"]) [self promptManualItem];
+    else if ([kind isEqualToString:@"shop_config"]) [self chooseShopConfig];
+    else if ([kind isEqualToString:@"shop_config_manual"]) [self promptManualShopConfig];
     else if ([kind isEqualToString:@"grant_title"]) [self chooseTitle];
     else if ([kind isEqualToString:@"grant_frame"]) [self chooseGrantsKind:1];
     else if ([kind isEqualToString:@"grant_avatar"]) [self chooseGrantsKind:2];
@@ -2398,6 +2402,73 @@ static NSArray* catalog_lines(NSString* blob) {
 }
 
 #pragma mark - Items
+
+- (void)chooseShopConfig {
+    NSArray* cats = @[@"Tất cả", @"Tiền tệ", @"Trang bị", @"Linh vật", @"Mảnh", @"Bản vẽ", @"Nguyên liệu", @"Ảnh đại diện", @"Khung hồ sơ", @"Danh hiệu"];
+    NSArray* subs = @[@"Toàn bộ 547 ID", @"159 loại tiền (RewardType 1)", @"264 trang bị (RewardType 3)", @"42 linh vật/gem (RewardType 3)", @"Mảnh tướng + mảnh linh vật (RewardType 3)", @"6 bản vẽ (RewardType 3)", @"Tinh hoa, quặng, reroll (RewardType 3)", @"20 avatar (RewardType 14)", @"11 khung (RewardType 15)", @"11 danh hiệu (RewardType 16)"];
+    [NQSHChooser showInView:self.view title:@"CHỌN LOẠI REWARD" items:cats subtitles:subs searchable:NO onPick:^(NSInteger idx) {
+        [self chooseShopConfigCategory:idx];
+    }];
+}
+- (void)chooseShopConfigCategory:(NSInteger)cat {
+    load_buy_config();
+    NSMutableArray* titles = [NSMutableArray array];
+    NSMutableArray* subs = [NSMutableArray array];
+    NSMutableArray* rows = [NSMutableArray array];
+    for (int i = 0; i < gBuyRowCount; i++) {
+        NQSHBuyRow* r = &gBuyRows[i];
+        BOOL ok = NO;
+        NSString* c = [NSString stringWithUTF8String:r->cat ?: ""];
+        switch (cat) {
+            case 0: ok = YES; break;
+            case 1: ok = (r->rtype == 1); break;
+            case 2: ok = (r->rtype == 3 && [c isEqualToString:@"Trang bị"]); break;
+            case 3: ok = (r->rtype == 3 && [c isEqualToString:@"Linh vật"]); break;
+            case 4: ok = (r->rtype == 3 && [c hasPrefix:@"Mảnh"]); break;
+            case 5: ok = (r->rtype == 3 && [c isEqualToString:@"Bản vẽ"]); break;
+            case 6: ok = (r->rtype == 3 && ([c isEqualToString:@"Tinh hoa"] || [c isEqualToString:@"Quặng"] || [c isEqualToString:@"Reroll"])); break;
+            case 7: ok = (r->rtype == 14); break;
+            case 8: ok = (r->rtype == 15); break;
+            case 9: ok = (r->rtype == 16); break;
+            default: ok = YES;
+        }
+        if (!ok) continue;
+        [rows addObject:[NSValue valueWithPointer:r]];
+        [titles addObject:[NSString stringWithFormat:@"%d|%d — %s", r->rtype, r->rid, r->name ?: ""]];
+        [subs addObject:[NSString stringWithFormat:@"%s • %s", r->cat ?: "", r->extra ?: ""]];
+    }
+    [NQSHChooser showInView:self.view title:[NSString stringWithFormat:@"SHOP CONFIG (%d)", (int)rows.count] items:titles subtitles:subs searchable:YES onPick:^(NSInteger idx) {
+        if (idx < 0 || idx >= (NSInteger)rows.count) return;
+        NQSHBuyRow* r = (NQSHBuyRow*)[rows[idx] pointerValue];
+        [self showShopConfigQty:@{@"type": @(r->rtype), @"id": @(r->rid), @"name": [NSString stringWithUTF8String:r->name ?: ""]}];
+    }];
+}
+- (void)showShopConfigQty:(NSDictionary*)row {
+    int rtype = [row[@"type"] intValue], rid = [row[@"id"] intValue];
+    NSString* name = row[@"name"] ?: @"";
+    NSString* title = [NSString stringWithFormat:@"%d|%d — %@", rtype, rid, name];
+    [self showNumberSheet:title subtitle:@"Nhập số lượng (ShopType=1, PurchaseType=3, Limit=999, Price=1)" initial:@"1" applyTitle:@"Ghi vào Shop Config" onApply:^(NSString* text) {
+        int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
+        BOOL ok = patch_shop_config(rtype, rid, cnt);
+        [self toast:[NSString stringWithFormat:@"%@ RewardString %d,%d,%d", ok ? @"Đã ghi" : @"LỖI ghi", rtype, rid, cnt]];
+        if (!ok) nqsh_copy_debug_to_clipboard(@"patch_shop_config failed"); else nqsh_copy_debug_to_clipboard(@"patch_shop_config OK");
+    }];
+}
+- (void)promptManualShopConfig {
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Nhập RewardString" message:@"format: type,id,count (vd 1,2,100 hoặc 3,30201,5)" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"type,id,count"; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation; }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Ghi" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSArray* parts = [ac.textFields[0].text componentsSeparatedByString:@","];
+        if (parts.count < 3) { [self toast:@"Sai format"]; return; }
+        int rt = [parts[0] intValue], ri = [parts[1] intValue], cc = [parts[2] intValue];
+        if (rt <= 0 || ri <= 0 || cc <= 0) { [self toast:@"Giá trị không hợp lệ"]; return; }
+        BOOL ok = patch_shop_config(rt, ri, cc);
+        [self toast:[NSString stringWithFormat:@"%@ RewardString %d,%d,%d", ok ? @"Đã ghi" : @"LỖI ghi", rt, ri, cc]];
+        nqsh_copy_debug_to_clipboard(ok ? @"patch_shop_config OK" : @"patch_shop_config failed");
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
 
 - (void)chooseItem {
     // Only ITEM tab now (no equip/gem tabs)
