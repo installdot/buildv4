@@ -753,9 +753,22 @@ static BOOL jump_to_chapter(int targetChapter) {
 static BOOL add_reward_mail(NSString* title, NSString* content, NSString* rewardString) {
     Il2CppObject* save = getsave();
     if (!save || !rewardString || rewardString.length == 0) return NO;
-    Il2CppField* mf = il2cpp_class_get_field_from_name(gLocalSaveClass, "Mail");
-    Il2CppObject* mail = mf ? il2cpp_field_get_value_object(mf, save) : NULL;
-    if (!mail) { ERRLOG(@"LocalSave.Mail null"); return NO; }
+    Il2CppObject* mail = NULL;
+    Il2CppMethod* getMail = il2cpp_class_get_method_from_name(gLocalSaveClass, "get_Mail", 0);
+    if (getMail) { Il2CppObject* ge = NULL; mail = il2cpp_runtime_invoke(getMail, save, NULL, &ge); if (ge) ERRLOG(@"get_Mail exc=%p", ge); }
+    if (!mail) {
+        Il2CppField* mf = il2cpp_class_get_field_from_name(gLocalSaveClass, "Mail");
+        if (mf) mail = il2cpp_field_get_value_object(mf, save);
+    }
+    if (!mail) {
+        Il2CppMethod* initMail = il2cpp_class_get_method_from_name(gLocalSaveClass, "InitMail", 0);
+        if (initMail) { Il2CppObject* ie = NULL; il2cpp_runtime_invoke(initMail, save, NULL, &ie); ERRLOG(@"InitMail exc=%p", ie); }
+        if (getMail) { Il2CppObject* ge2 = NULL; mail = il2cpp_runtime_invoke(getMail, save, NULL, &ge2); }
+    }
+    if (!mail) {
+        ERRLOG(@"LocalSave.Mail null after get_Mail/InitMail");
+        return NO;
+    }
     Il2CppClass* mailCls = il2cpp_object_get_class(mail);
     Il2CppClass* pcls = find_class("MailManager", "PLayfabMailData");
     if (!pcls) pcls = find_class("", "MailManager.PLayfabMailData");
