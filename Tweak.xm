@@ -224,10 +224,12 @@ static Il2CppMethod* find_method_typed(Il2CppClass* klass, const char* name, int
 }
 
 static NSString* nsstr(Il2CppString* s) {
-    if (!s) return nil;
+    if (!s || !il2cpp_string_length || !il2cpp_string_chars) return nil;
     int32_t len = il2cpp_string_length(s);
+    if (len <= 0) return @"";
+    if (len > 4096) { ERRLOG(@"nsstr: suspicious length %d for %p", len, s); return @""; }
     uint16_t* ch = il2cpp_string_chars(s);
-    if (!ch || len <= 0) return @"";
+    if (!ch) return @"";
     return [[NSString alloc] initWithCharacters:(const unichar*)ch length:(NSUInteger)len];
 }
 
@@ -607,23 +609,28 @@ static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
     if (!rec) { ERRLOG(@"special pack record 1 not found"); nqsh_copy_debug_to_clipboard(@"special pack missing"); return NO; }
     ensure_special_pack_data_ready();
     Il2CppClass* rcls = il2cpp_object_get_class(rec);
+    const char* rcn = il2cpp_class_get_name(rcls);
+    if (!rcn || strstr(rcn, "ConfigTDShopSpecialPackRecord") == NULL) {
+        ERRLOG(@"patch_shop_config: unexpected record class %s at %p", rcn ? rcn : "(null)", rec);
+        return NO;
+    }
     int32_t purchaseType = 3, limit = 999, price = 1;
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "PurchaseType"), &purchaseType);
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Limit"), &limit);
-    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Price"), &price);
+    Il2CppField* fpt = il2cpp_class_get_field_from_name(rcls, "PurchaseType");
+    Il2CppField* flim = il2cpp_class_get_field_from_name(rcls, "Limit");
+    Il2CppField* fpri = il2cpp_class_get_field_from_name(rcls, "Price");
+    if (fpt) il2cpp_field_set_value(rec, fpt, &purchaseType);
+    if (flim) il2cpp_field_set_value(rec, flim, &limit);
+    if (fpri) il2cpp_field_set_value(rec, fpri, &price);
     NSString* reward = [NSString stringWithFormat:@"%d,%d,%d", rewardType, rewardId, cnt];
     Il2CppString* rs = istr(reward);
     Il2CppField* rf = il2cpp_class_get_field_from_name(rcls, "RewardString");
     if (rf) {
         Il2CppObject* old = il2cpp_field_get_value_object(rf, rec);
         ERRLOG(@"old RewardString=%@ -> new=%@ (rec=%p)", old ? nsstr((Il2CppString*)old) : @"(null)", reward, rec);
-        if (rs) il2cpp_field_set_value(rec, rf, &rs);
+        if (rs) il2cpp_field_set_value(rec, rf, rs);
     } else ERRLOG(@"RewardString field not found");
     // Read back to verify
     int32_t rbPT = 0, rbLimit = 0, rbPrice = 0;
-    Il2CppField* fpt = il2cpp_class_get_field_from_name(rcls, "PurchaseType");
-    Il2CppField* flim = il2cpp_class_get_field_from_name(rcls, "Limit");
-    Il2CppField* fpri = il2cpp_class_get_field_from_name(rcls, "Price");
     if (fpt) il2cpp_field_get_value(rec, fpt, &rbPT);
     if (flim) il2cpp_field_get_value(rec, flim, &rbLimit);
     if (fpri) il2cpp_field_get_value(rec, fpri, &rbPrice);
@@ -2477,8 +2484,11 @@ static NSArray* catalog_lines(NSString* blob) {
         }
         if (!ok) continue;
         [rows addObject:[NSValue valueWithPointer:r]];
-        [titles addObject:[NSString stringWithFormat:@"%d|%d — %s", r->rtype, r->rid, r->name ?: ""]];
-        [subs addObject:[NSString stringWithFormat:@"%s • %s", r->cat ?: "", r->extra ?: ""]];
+        NSString* nm = r->name ? [NSString stringWithUTF8String:r->name] : @"?";
+        NSString* ct = r->cat ? [NSString stringWithUTF8String:r->cat] : @"";
+        NSString* ex = r->extra ? [NSString stringWithUTF8String:r->extra] : @"";
+        [titles addObject:[NSString stringWithFormat:@"%d|%d — %@", r->rtype, r->rid, nm ?: @"?"]];
+        [subs addObject:[NSString stringWithFormat:@"%@ • %@", ct ?: @"", ex ?: @""]];
     }
     [NQSHChooser showInView:self.view title:[NSString stringWithFormat:@"SHOP CONFIG (%d)", (int)rows.count] items:titles subtitles:subs searchable:YES onPick:^(NSInteger idx) {
         if (idx < 0 || idx >= (NSInteger)rows.count) return;
