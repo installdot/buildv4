@@ -2054,8 +2054,6 @@ static uint8_t* gearArrData(void* arr) { return arr ? (uint8_t*)arr + 0x20 : NUL
     void* rollsArr = *(void**)(raw + 0x50);
     int nLines = gearArrLen(idsArr);
 
-    const NQSHItemRow* r = catalog_item(itemId);
-    int cfgMaxLevel = 100; (void)cfgMaxLevel;
     NSString* sub2 = [NSString stringWithFormat:@"%@\nLevel/Line/Trait/Reforge hiện tại hiển thị sẵn", subtitle ?: @""];
 
     UIView* ov = [[UIView alloc] initWithFrame:self.view.bounds];
