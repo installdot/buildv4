@@ -591,9 +591,6 @@ static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
 static BOOL add_item_direct(int itemId, int count) {
     return patch_shop_config(3, itemId, count);
 }
-static BOOL add_item_direct(int itemId, int count) {
-    return buy_via_special_pack_type(3, itemId, count);
-}
 static BOOL add_item(int itemId, int count) {
     return add_item_direct(itemId, count);
 }
