@@ -203,18 +203,6 @@ static Il2CppClass* find_class_any(const char* ns, const char* name) {
     return NULL;
 }
 
-static Il2CppClass* find_class_name_contains(const char* substr) {
-    ensure_images();
-    if (!gAssemblyImage || !il2cpp_image_get_class_count) return NULL;
-    size_t n = il2cpp_image_get_class_count(gAssemblyImage);
-    for (size_t i = 0; i < n; i++) {
-        Il2CppClass* k = il2cpp_image_get_class(gAssemblyImage, i);
-        if (!k) continue;
-        const char* nm = il2cpp_class_get_name(k);
-        if (nm && strstr(nm, substr)) return k;
-    }
-    return NULL;
-}
 
 static const char* (*il2cpp_method_get_name)(const Il2CppMethod*);
 static Il2CppMethod* find_method_typed(Il2CppClass* klass, const char* name, int argc, const char* paramContains) {
@@ -750,6 +738,25 @@ static BOOL jump_to_chapter(int targetChapter) {
 }
 
 // --- Add mail with reward ------------------------------------------------
+static Il2CppClass* get_string_class(void) {
+    static Il2CppClass* strCls = NULL;
+    if (strCls) return strCls;
+    // scan loaded assemblies for mscorlib / System.Private.CoreLib
+    if (!il2cpp_domain_get) resolve_il2cpp();
+    Il2CppDomain* dom = il2cpp_domain_get();
+    size_t n = 0;
+    const Il2CppAssembly** asms = il2cpp_domain_get_assemblies(dom, &n);
+    for (size_t i = 0; i < n; i++) {
+        Il2CppImage* img = il2cpp_assembly_get_image(asms[i]);
+        const char* nm = il2cpp_image_get_name(img);
+        if (nm && (strstr(nm, "mscorlib") || strstr(nm, "CoreLib"))) {
+            Il2CppClass* c = il2cpp_class_from_name(img, "System", "String");
+            if (c) { strCls = c; return c; }
+        }
+    }
+    return NULL;
+}
+
 static BOOL add_reward_mail(NSString* title, NSString* content, NSString* rewardString) {
     Il2CppObject* save = getsave();
     if (!save || !rewardString || rewardString.length == 0) return NO;
@@ -765,44 +772,76 @@ static BOOL add_reward_mail(NSString* title, NSString* content, NSString* reward
         if (initMail) { Il2CppObject* ie = NULL; il2cpp_runtime_invoke(initMail, save, NULL, &ie); ERRLOG(@"InitMail exc=%p", ie); }
         if (getMail) { Il2CppObject* ge2 = NULL; mail = il2cpp_runtime_invoke(getMail, save, NULL, &ge2); }
     }
-    if (!mail) {
-        ERRLOG(@"LocalSave.Mail null after get_Mail/InitMail");
-        return NO;
-    }
+    if (!mail) { ERRLOG(@"LocalSave.Mail null after get_Mail/InitMail"); return NO; }
     Il2CppClass* mailCls = il2cpp_object_get_class(mail);
-    Il2CppClass* pcls = find_class("MailManager", "PLayfabMailData");
-    if (!pcls) pcls = find_class("", "MailManager.PLayfabMailData");
-    if (!pcls) pcls = find_class_name_contains("PLayfabMailData");
-    if (!pcls) { ERRLOG(@"PLayfabMailData class not found"); return NO; }
-    // construct PLayfabMailData
-    Il2CppMethod* ctor = il2cpp_class_get_method_from_name(pcls, ".ctor", 0);
-    Il2CppObject* pm = il2cpp_object_new(pcls);
-    if (ctor) { Il2CppObject* e = NULL; il2cpp_runtime_invoke(ctor, pm, NULL, &e); }
-    // fields
-    int64_t pmID = 0;
-    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailID"), &pmID);
-    uint32_t pmType = 1; // CMailInfo.eMailType.NormalRewardMail
-    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailType"), &pmType);
-    int32_t pmRefund = 0;
-    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pRefundPackID"), &pmRefund);
-    Il2CppString* sReward = istr(rewardString);
-    Il2CppString* sTitle = istr(title ?: @"Phần thưởng");
-    Il2CppString* sContent = istr(content ?: @"Phần thưởng từ NQSH");
-    if (sReward) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailReward"), sReward);
-    if (sTitle) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "PMailTitle"), sTitle);
-    if (sContent) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailContent"), sContent);
-    uint32_t locType = 2; // CMailInfo.eMailLocalizeType.Raw
-    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailLocalizeType"), &locType);
-    Il2CppMethod* addM = il2cpp_class_get_method_from_name(mailCls, "CheatAddMail", 1);
-    if (!addM) { ERRLOG(@"CheatAddMail not found"); return NO; }
-    void* aa[1] = { &pm };
-    Il2CppObject* exc = NULL;
-    Il2CppObject* r = il2cpp_runtime_invoke(addM, mail, aa, &exc);
-    BOOL ok = r ? (*(uint8_t*)il2cpp_object_unbox(r)) != 0 : NO;
-    ERRLOG(@"CheatAddMail reward=%@ -> exc=%p ok=%d", rewardString, exc, ok);
-    return ok;
+    // CMailInfo class (GameProtocol.CMailInfo)
+    Il2CppClass* ccls = find_class("GameProtocol", "CMailInfo");
+    if (!ccls) ccls = find_class("", "CMailInfo");
+    Il2CppClass* strCls = get_string_class();
+    if (!ccls || !strCls) { ERRLOG(@"CMailInfo/String class not found ccls=%p strCls=%p", ccls, strCls); return NO; }
+    Il2CppObject* cm = il2cpp_object_new(ccls);
+    Il2CppMethod* cctor = il2cpp_class_get_method_from_name(ccls, ".ctor", 0);
+    if (cctor) { Il2CppObject* ce = NULL; il2cpp_runtime_invoke(cctor, cm, NULL, &ce); }
+    // mail ID: prefer NextCheatMailID()
+    int64_t mailId = 0;
+    Il2CppMethod* nextIdM = il2cpp_class_get_method_from_name(mailCls, "NextCheatMailID", 0);
+    if (nextIdM) { Il2CppObject* ne = NULL; Il2CppObject* nr = il2cpp_runtime_invoke(nextIdM, mail, NULL, &ne); if (nr) mailId = *(int64_t*)il2cpp_object_unbox(nr); }
+    if (mailId <= 0) mailId = (int64_t)time(NULL) * 1000 + 777;
+    uint8_t zero8 = 0;
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "IsReaded"), &zero8);
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "RewardClaimed"), &zero8);
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_nMailID"), &mailId);
+    int32_t mailType = 1; // NormalRewardMail
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_nMailType"), &mailType);
+    int32_t refundId = 0;
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_refundID"), &refundId);
+    Il2CppString* sTitle = istr(title ?: @"Phan thuong");
+    Il2CppString* sContent = istr(content ?: @"Phan thuong NQSH");
+    if (sTitle) il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_strTitle"), sTitle);
+    if (sContent) il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_strContent"), sContent);
+    // m_argsContent = empty string array
+    Il2CppArray* emptyArgs = il2cpp_array_new(strCls, 0);
+    if (emptyArgs) il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_argsContent"), emptyArgs);
+    // m_strReward = string[] tokens split from rewardString by ';'
+    NSArray* toks = [rewardString componentsSeparatedByString:@";"];
+    NSUInteger nt = 0;
+    for (NSString* t in toks) if ([t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].length) nt++;
+    Il2CppArray* rewards = il2cpp_array_new(strCls, (uint32_t)nt);
+    if (rewards) {
+        uint8_t* data = (uint8_t*)rewards + 0x20;
+        NSUInteger idx = 0;
+        for (NSString* t in toks) {
+            NSString* tt = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if (!tt.length) continue;
+            if (idx >= nt) break;
+            Il2CppString* ts = istr(tt);
+            *(Il2CppString**)(data + idx * 8) = ts;
+            idx++;
+        }
+        il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_strReward"), rewards);
+    }
+    int32_t locType = 2; // Raw
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_localizeType"), &locType);
+    int64_t recvAt = (int64_t)time(NULL);
+    il2cpp_field_set_value(cm, il2cpp_class_get_field_from_name(ccls, "m_receivedAt"), &recvAt);
+    // insert into localMailData dictionary
+    Il2CppField* dfield = il2cpp_class_get_field_from_name(mailCls, "localMailData");
+    Il2CppObject* dict = dfield ? il2cpp_field_get_value_object(dfield, mail) : NULL;
+    if (!dict) { ERRLOG(@"localMailData dict null"); return NO; }
+    Il2CppClass* dcls = il2cpp_object_get_class(dict);
+    Il2CppMethod* setItem = il2cpp_class_get_method_from_name(dcls, "set_Item", 2);
+    if (!setItem) setItem = il2cpp_class_get_method_from_name(dcls, "Add", 2);
+    if (!setItem) { ERRLOG(@"Dictionary set_Item/Add not found"); return NO; }
+    void* da[2] = { &mailId, &cm };
+    Il2CppObject* de = NULL;
+    il2cpp_runtime_invoke(setItem, dict, da, &de);
+    ERRLOG(@"direct mail insert id=%lld tokens=%lu exc=%p", mailId, (unsigned long)nt, de);
+    if (de) return NO;
+    // Mark save dirty so it persists
+    Il2CppMethod* markDirty = il2cpp_class_get_method_from_name(gLocalSaveClass, "MarkSaveDirty", 0);
+    if (markDirty) { Il2CppObject* me = NULL; il2cpp_runtime_invoke(markDirty, save, NULL, &me); }
+    return YES;
 }
-
 static BOOL add_item_direct(int itemId, int count) {
     return patch_shop_config(3, itemId, count);
 }
