@@ -516,20 +516,18 @@ static Il2CppObject* get_special_pack_record(int recId) {
     Il2CppClass* cm = find_class("", "ConfigManager");
     if (!cm) { ERRLOG(@"ConfigManager class not found"); return NULL; }
     Il2CppObject* inst = NULL;
-    // ConfigManager : Singleton<ConfigManager> (MonoBehaviour) -> locate instance via Resources.FindObjectsOfTypeAll
-    if (gResourcesClass && gObjectClass && il2cpp_type_get_object) {
-        Il2CppObject* typeObj = il2cpp_type_get_object(il2cpp_class_get_type(cm));
-        void* ta[1] = { &typeObj };
-        Il2CppObject* arr = call_method(NULL, gResourcesClass, "FindObjectsOfTypeAll", 1, ta, NULL);
-        if (arr) {
-            uint32_t len = il2cpp_array_length((Il2CppArray*)arr);
-            void* vec = *(void**)((uint8_t*)arr + 0x20);
-            for (uint32_t i = 0; i < len; i++) {
-                Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
-                if (!o) continue;
-                const char* kn = il2cpp_class_get_name(il2cpp_object_get_class(o));
-                if (kn && strcmp(kn, "ConfigManager") == 0) { inst = o; break; }
-            }
+    // ConfigManager : Singleton<ConfigManager>. Call the game's own generic get_Instance directly:
+    // metadata usage slot 0x6EC9F90 holds MethodInfo* for Singleton<ConfigManager>.get_Instance (used by ShopSpecialPackData.GetLimitLeft).
+    // Function RVA 0x38CBA78 = Singleton<object>$$get_Instance (shared generic impl).
+    if (gUnityBase) {
+        void* methodInfo = *(void**)(gUnityBase + 0x6EC9F90);
+        if (methodInfo) {
+            typedef Il2CppObject* (*GetInstFn)(const void*);
+            GetInstFn fn = (GetInstFn)(gUnityBase + 0x38CBA78);
+            inst = fn(methodInfo);
+            ERRLOG(@"ConfigManager via Singleton slot: %p (methodInfo %p)", inst, methodInfo);
+        } else {
+            ERRLOG(@"Singleton<ConfigManager> methodInfo slot null");
         }
     }
     if (!inst) {
