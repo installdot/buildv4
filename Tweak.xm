@@ -47,7 +47,8 @@ extern "C" void MSHookFunction(void* symbol, void* replace, void** result);
 #define RVA_ANTICHEAT_CHECK_DAMAGE        0x23EBB40  // AntiCheatChecks.CheckDamageDealt
 #define RVA_ANTICHEAT_CHECK_HEADSHOT      0x23EBFC4  // AntiCheatChecks.CheckHeadShotRate
 #define RVA_PLAYFAB_EXEC_CLOUDSCRIPT      0x2318360
-#define RVA_SPECIALPACK_GETLIMITLEFT      0x2344514  // LocalSave.ShopSpecialPackData.GetLimitLeft(this, id)  // PlayFabManager.ExecuteCloudScript(this, string name, object params, Action<bool,object> cb)
+#define RVA_SPECIALPACK_GETLIMITLEFT      0x2344514  // LocalSave.ShopSpecialPackData.GetLimitLeft(this, id)
+#define RVA_ANTICHEAT_REPORT_ANALYTICS    0x23ED454  // AntiCheatManager.ReportCodeAnalyticsOnly(CheatCode)  // PlayFabManager.ExecuteCloudScript(this, string name, object params, Action<bool,object> cb)
 
 // ---------------------------------------------------------------------------
 // IL2CPP runtime API (exported by UnityFramework, resolved with dlsym)
@@ -202,6 +203,19 @@ static Il2CppClass* find_class_any(const char* ns, const char* name) {
     return NULL;
 }
 
+static Il2CppClass* find_class_name_contains(const char* substr) {
+    ensure_images();
+    if (!gAssemblyImage || !il2cpp_image_get_class_count) return NULL;
+    size_t n = il2cpp_image_get_class_count(gAssemblyImage);
+    for (size_t i = 0; i < n; i++) {
+        Il2CppClass* k = il2cpp_image_get_class(gAssemblyImage, i);
+        if (!k) continue;
+        const char* nm = il2cpp_class_get_name(k);
+        if (nm && strstr(nm, substr)) return k;
+    }
+    return NULL;
+}
+
 static const char* (*il2cpp_method_get_name)(const Il2CppMethod*);
 static Il2CppMethod* find_method_typed(Il2CppClass* klass, const char* name, int argc, const char* paramContains) {
     if (!klass) return NULL;
@@ -256,6 +270,7 @@ static Il2CppObject* call_method(Il2CppObject* self, Il2CppClass* klass, const c
 // Anti-cheat hooks
 // ---------------------------------------------------------------------------
 static void (*orig_reportCode)(int);
+static void (*orig_reportAnalytics)(int);
 static void (*orig_report)(int);
 static void (*orig_trigger)(void*, int);
 static void (*orig_checkAutoBan)(void*, int);
@@ -273,6 +288,9 @@ static int h_getLimitLeft(void* self, int id);
 
 static void h_reportCode(int code) {
     LOG(@"anti-cheat ReportCode(%d) blocked", code);
+}
+static void h_reportAnalytics(int code) {
+    LOG(@"anti-cheat ReportCodeAnalyticsOnly(%d) blocked", code);
 }
 static void h_report(int signal) {
     LOG(@"anti-cheat Report(%d) blocked", signal);
@@ -331,8 +349,10 @@ static void hook_anticheat(void) {
     void* checkDamage = (void*)(gUnityBase + RVA_ANTICHEAT_CHECK_DAMAGE);
     void* checkHeadshot = (void*)(gUnityBase + RVA_ANTICHEAT_CHECK_HEADSHOT);
     void* execCloudScript = (void*)(gUnityBase + RVA_PLAYFAB_EXEC_CLOUDSCRIPT);
+    void* reportAnalytics = (void*)(gUnityBase + RVA_ANTICHEAT_REPORT_ANALYTICS);
 
     MSHookFunction(reportCode, (void*)h_reportCode, (void**)&orig_reportCode);
+    MSHookFunction(reportAnalytics, (void*)h_reportAnalytics, (void**)&orig_reportAnalytics);
     MSHookFunction(report, (void*)h_report, (void**)&orig_report);
     MSHookFunction(trigger, (void*)h_trigger, (void**)&orig_trigger);
     MSHookFunction(checkAutoBan, (void*)h_checkAutoBan, (void**)&orig_checkAutoBan);
@@ -434,6 +454,21 @@ static BOOL set_currency_abs(Il2CppObject* save, CurrencyKind kind, int64_t targ
     }
     int64_t delta = target - cur;
     if (delta == 0) { LOG(@"%@ unchanged (%lld)", label, target); return YES; }
+
+    // Legit path first: LocalSave.UserInfo_SetGold / UserInfo_SetDiamond / UserInfo_SetKey
+    // (direct save update + fires the game's currency update event, no Modify_* ledger/anti-cheat path).
+    if (kind == CK_GOLD_LONG || kind == CK_DIAMOND_LONG || kind == CK_KEY_LONG) {
+        int32_t v32 = (target > 2147483647LL) ? 2147483647 : (target < 0 ? 0 : (int32_t)target);
+        const char* setter = (kind == CK_GOLD_LONG) ? "UserInfo_SetGold" : (kind == CK_DIAMOND_LONG) ? "UserInfo_SetDiamond" : "UserInfo_SetKey";
+        Il2CppMethod* um = il2cpp_class_get_method_from_name(gLocalSaveClass, setter, 1);
+        if (um) {
+            void* ua[1] = { &v32 };
+            Il2CppObject* uexc = NULL;
+            il2cpp_runtime_invoke(um, save, ua, &uexc);
+            if (!uexc) { LOG(@"%@ set via %s: %lld -> %d", label, setter, cur, v32); return YES; }
+            ERRLOG(@"%s exc=%p, fallback Modify_*", setter, uexc);
+        }
+    }
 
     int32_t earn = 1; // ModifyCurrencyType.eEarn
     uint8_t one = 1;
@@ -659,6 +694,100 @@ static int h_getLimitLeft(void* self, int id) {
         }
     }
     return orig_getLimitLeft ? orig_getLimitLeft(self, id) : 0;
+}
+
+// --- Jump stage / clear all stages -----------------------------------------
+static Il2CppObject* get_local_chapterdata(void) {
+    Il2CppObject* save = getsave();
+    if (!save) return NULL;
+    Il2CppField* f = il2cpp_class_get_field_from_name(gLocalSaveClass, "mChapter");
+    if (!f) return NULL;
+    return il2cpp_field_get_value_object(f, save);
+}
+static BOOL cheat_complete_all_stages(void) {
+    Il2CppObject* ch = get_local_chapterdata();
+    if (!ch) { ERRLOG(@"mChapter null"); return NO; }
+    Il2CppClass* cc = il2cpp_object_get_class(ch);
+    Il2CppMethod* m = il2cpp_class_get_method_from_name(cc, "CheatCompleteAll", 0);
+    if (!m) { ERRLOG(@"CheatCompleteAll not found"); return NO; }
+    Il2CppObject* exc = NULL;
+    il2cpp_runtime_invoke(m, ch, NULL, &exc);
+    ERRLOG(@"TDChapterData.CheatCompleteAll exc=%p", exc);
+    return exc == NULL;
+}
+static BOOL jump_to_chapter(int targetChapter) {
+    if (targetChapter <= 0) return NO;
+    Il2CppObject* save = getsave();
+    Il2CppObject* ch = get_local_chapterdata();
+    if (!save || !ch) return NO;
+    // Unlock chapter target by walking UnLockNextChapter from current up to target.
+    Il2CppClass* cc = il2cpp_object_get_class(ch);
+    Il2CppMethod* unlockM = il2cpp_class_get_method_from_name(cc, "UnLockNextChapter", 1);
+    Il2CppMethod* markM = il2cpp_class_get_method_from_name(cc, "MarkEveryStageCleared", 1);
+    Il2CppMethod* curM = il2cpp_class_get_method_from_name(cc, "GetCurrentChapter", 1);
+    int32_t cur = 1;
+    if (curM) { int32_t mode = 1; void* ca[1] = { &mode }; Il2CppObject* e = NULL; Il2CppObject* r = il2cpp_runtime_invoke(curM, ch, ca, &e); if (r) cur = *(int32_t*)il2cpp_object_unbox(r); }
+    int32_t tgt = targetChapter;
+    // Mark every stage of target chapter cleared + progress 100%
+    if (markM) { void* ma[1] = { &tgt }; Il2CppObject* e = NULL; il2cpp_runtime_invoke(markM, ch, ma, &e); }
+    for (int c = cur; c <= tgt; c++) {
+        int32_t cc1 = c;
+        if (unlockM) { void* ua[1] = { &cc1 }; Il2CppObject* e = NULL; il2cpp_runtime_invoke(unlockM, ch, ua, &e); if (e) ERRLOG(@"UnLockNextChapter(%d) exc=%p", c, e); }
+    }
+    // Also tell LocalSave chapter win progress 100%
+    Il2CppMethod* winM = il2cpp_class_get_method_from_name(gLocalSaveClass, "UpdateChapterWinProgress", 3);
+    if (winM) {
+        int32_t c1 = tgt, hp = 100, mode = 1;
+        void* wa[3] = { &c1, &hp, &mode };
+        Il2CppObject* e = NULL;
+        il2cpp_runtime_invoke(winM, save, wa, &e);
+        ERRLOG(@"UpdateChapterWinProgress(%d,100,1) exc=%p", tgt, e);
+    }
+    Il2CppMethod* chkM = il2cpp_class_get_method_from_name(gLocalSaveClass, "CheckUnlockNewChapter", 1);
+    if (chkM) { int32_t mode = 1; void* ca[1] = { &mode }; Il2CppObject* e = NULL; il2cpp_runtime_invoke(chkM, save, ca, &e); }
+    LOG(@"jump_to_chapter(%d) done (from %d)", targetChapter, cur);
+    return YES;
+}
+
+// --- Add mail with reward ------------------------------------------------
+static BOOL add_reward_mail(NSString* title, NSString* content, NSString* rewardString) {
+    Il2CppObject* save = getsave();
+    if (!save || !rewardString || rewardString.length == 0) return NO;
+    Il2CppField* mf = il2cpp_class_get_field_from_name(gLocalSaveClass, "Mail");
+    Il2CppObject* mail = mf ? il2cpp_field_get_value_object(mf, save) : NULL;
+    if (!mail) { ERRLOG(@"LocalSave.Mail null"); return NO; }
+    Il2CppClass* mailCls = il2cpp_object_get_class(mail);
+    Il2CppClass* pcls = find_class("MailManager", "PLayfabMailData");
+    if (!pcls) pcls = find_class("", "MailManager.PLayfabMailData");
+    if (!pcls) pcls = find_class_name_contains("PLayfabMailData");
+    if (!pcls) { ERRLOG(@"PLayfabMailData class not found"); return NO; }
+    // construct PLayfabMailData
+    Il2CppMethod* ctor = il2cpp_class_get_method_from_name(pcls, ".ctor", 0);
+    Il2CppObject* pm = il2cpp_object_new(pcls);
+    if (ctor) { Il2CppObject* e = NULL; il2cpp_runtime_invoke(ctor, pm, NULL, &e); }
+    // fields
+    int64_t pmID = 0;
+    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailID"), &pmID);
+    uint32_t pmType = 1; // CMailInfo.eMailType.NormalRewardMail
+    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailType"), &pmType);
+    int32_t pmRefund = 0;
+    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pRefundPackID"), &pmRefund);
+    Il2CppString* sReward = istr(rewardString);
+    Il2CppString* sTitle = istr(title ?: @"Phần thưởng");
+    Il2CppString* sContent = istr(content ?: @"Phần thưởng từ NQSH");
+    if (sReward) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailReward"), sReward);
+    if (sTitle) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "PMailTitle"), sTitle);
+    if (sContent) il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailContent"), sContent);
+    uint32_t locType = 2; // CMailInfo.eMailLocalizeType.Raw
+    il2cpp_field_set_value(pm, il2cpp_class_get_field_from_name(pcls, "pMailLocalizeType"), &locType);
+    Il2CppMethod* addM = il2cpp_class_get_method_from_name(mailCls, "CheatAddMail", 1);
+    if (!addM) { ERRLOG(@"CheatAddMail not found"); return NO; }
+    void* aa[1] = { &pm };
+    Il2CppObject* exc = NULL;
+    Il2CppObject* r = il2cpp_runtime_invoke(addM, mail, aa, &exc);
+    BOOL ok = r ? (*(uint8_t*)il2cpp_object_unbox(r)) != 0 : NO;
+    ERRLOG(@"CheatAddMail reward=%@ -> exc=%p ok=%d", rewardString, exc, ok);
+    return ok;
 }
 
 static BOOL add_item_direct(int itemId, int count) {
@@ -1951,6 +2080,7 @@ enum {
 @property (nonatomic, retain) UITableView* table;
 @property (nonatomic, retain) UILabel* status;
 @property (nonatomic, retain) NSMutableArray* sections;
+@property (nonatomic, retain) NSMutableArray* mailAcc;
 - (void)buildSections;
 - (void)chooseCurrency;
 - (void)editCurrencyAtIndex:(NSInteger)idx;
@@ -1961,6 +2091,12 @@ enum {
 - (void)chooseShopConfigCategory:(NSInteger)cat;
 - (void)showShopConfigQty:(NSDictionary*)row;
 - (void)promptManualShopConfig;
+- (void)promptStageAll;
+- (void)promptStageJump;
+- (void)promptMailReward;
+- (void)chooseMailReward;
+- (void)chooseMailRewardCategory:(NSInteger)cat;
+- (void)promptMailRewardTitle;
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail;
 - (void)showStatsSheetWithItemId:(int)itemId name:(NSString*)name subtitle:(NSString*)subtitle numLines:(int)numLines isGem:(BOOL)isGem;
 - (void)promptManualItem;
@@ -2225,6 +2361,14 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"shop_autoreset" title:[NSString stringWithFormat:@"Auto reset lượt mua: %@", gAutoResetBought ? @"BẬT" : @"TẮT"] detail:@"Luôn hiển thị/cho phép mua đủ Limit (GetLimitLeft hook)"]];
     [self addSection:@"SHOP CONFIG (Giá 1 Vàng, Limit 999)" rows:rows];
     rows = [NSMutableArray array];
+    [rows addObject:[self row:@"stage_all" title:@"Qua ải nhanh - Hoàn thành tất cả" detail:@"TDChapterData.CheatCompleteAll()"]];
+    [rows addObject:[self row:@"stage_jump" title:@"Nhảy tới chương..." detail:@"Nhập số chương → mở khoá + 100% win progress"]];
+    [self addSection:@"ẢI / TIẾN ĐỘ" rows:rows];
+    rows = [NSMutableArray array];
+    [rows addObject:[self row:@"mail_reward" title:@"Tạo thư thưởng (chọn nhiều item)" detail:@"Chọn nhiều item + số lượng → tạo 1 thư có nhiều phần thưởng"]];
+    [rows addObject:[self row:@"mail_reward_manual" title:@"Nhập RewardString thủ công" detail:@"type,id,count (nhiều mục cách nhau dấu ;)"]];
+    [self addSection:@"HÒM THƯ" rows:rows];
+    rows = [NSMutableArray array];
     [rows addObject:[self row:@"grant_title" title:@"Danh hiệu (Title)" detail:@"Chọn ID → nhập số lần"]];
     [rows addObject:[self row:@"grant_frame" title:@"Khung hồ sơ (Frame)" detail:@"Chọn ID → nhập số lần"]];
     [rows addObject:[self row:@"grant_avatar" title:@"Ảnh đại diện (Avatar)" detail:@"Chọn ID → nhập số lần"]];
@@ -2266,6 +2410,10 @@ static NSArray* catalog_lines(NSString* blob) {
     else if ([kind isEqualToString:@"shop_config"]) [self chooseShopConfig];
     else if ([kind isEqualToString:@"shop_config_manual"]) [self promptManualShopConfig];
     else if ([kind isEqualToString:@"shop_autoreset"]) { gAutoResetBought = !gAutoResetBought; [self buildSections]; [self.table reloadData]; [self toast:[NSString stringWithFormat:@"Auto reset lượt mua: %@", gAutoResetBought ? @"BẬT" : @"TẮT"]]; }
+    else if ([kind isEqualToString:@"stage_all"]) [self promptStageAll];
+    else if ([kind isEqualToString:@"stage_jump"]) [self promptStageJump];
+    else if ([kind isEqualToString:@"mail_reward"]) [self chooseMailReward];
+    else if ([kind isEqualToString:@"mail_reward_manual"]) [self promptMailReward];
     else if ([kind isEqualToString:@"grant_title"]) [self chooseTitle];
     else if ([kind isEqualToString:@"grant_frame"]) [self chooseGrantsKind:1];
     else if ([kind isEqualToString:@"grant_avatar"]) [self chooseGrantsKind:2];
@@ -2569,6 +2717,138 @@ static NSArray* catalog_lines(NSString* blob) {
         BOOL ok = patch_shop_config(rt, ri, cc);
         [self toast:[NSString stringWithFormat:@"%@ RewardString %d,%d,%d", ok ? @"Đã ghi" : @"LỖI ghi", rt, ri, cc]];
         nqsh_copy_debug_to_clipboard(ok ? @"patch_shop_config OK" : @"patch_shop_config failed");
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptStageAll {
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Qua ải nhanh" message:@"Hoàn thành tất cả ải & chương (CheatCompleteAll)?" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Thực hiện" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        BOOL ok = cheat_complete_all_stages();
+        [self toast:ok ? @"Đã hoàn thành tất cả ải" : @"LỖI hoàn thành ải"];
+        nqsh_copy_debug_to_clipboard(ok ? @"CheatCompleteAll OK" : @"CheatCompleteAll FAILED");
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+- (void)promptStageJump {
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Nhảy tới chương" message:@"Nhập số chương muốn mở khoá (VD 10)" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"Chapter"; tf.keyboardType = UIKeyboardTypeNumberPad; }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Nhảy" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        int ch = [ac.textFields[0].text intValue];
+        if (ch <= 0) return;
+        BOOL ok = jump_to_chapter(ch);
+        [self toast:[NSString stringWithFormat:@"%@ nhảy tới chương %d", ok ? @"Đã" : @"LỖI", ch]];
+        nqsh_copy_debug_to_clipboard(ok ? @"jump_to_chapter OK" : @"jump_to_chapter FAILED");
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+- (void)chooseMailReward {
+    if (!self.mailAcc) self.mailAcc = [NSMutableArray array];
+    NSInteger n = (NSInteger)self.mailAcc.count;
+    NSArray* cats = @[
+        [NSString stringWithFormat:@"XONG — Tạo thư (%ld mục)", (long)n],
+        @"Xoá danh sách đã chọn",
+        @"Tất cả", @"Tiền tệ", @"Trang bị", @"Linh vật", @"Mảnh", @"Bản vẽ", @"Nguyên liệu"
+    ];
+    NSArray* subs = @[@"Tạo mail với các phần thưởng đã chọn", @"Bắt đầu lại", @"478 ID hỗ trợ", @"159 loại tiền", @"264 trang bị", @"42 linh vật/gem", @"Mảnh tướng + mảnh linh vật", @"6 bản vẽ", @"Tinh hoa, quặng, reroll"];
+    [NQSHChooser showInView:self.view title:@"THƯ THƯỞNG — CHỌN PHẦN THƯỞNG" items:cats subtitles:subs searchable:NO onPick:^(NSInteger idx) {
+        if (idx == 0) { [self promptMailRewardTitle]; return; }
+        if (idx == 1) { [self.mailAcc removeAllObjects]; [self toast:@"Đã xoá danh sách"]; [self chooseMailReward]; return; }
+        [self chooseMailRewardCategory:idx - 2];
+    }];
+}
+- (void)chooseMailRewardCategory:(NSInteger)cat {
+    load_buy_config();
+    load_catalog_blobs();
+    NSMutableArray* titles = [NSMutableArray array];
+    NSMutableArray* subs = [NSMutableArray array];
+    NSMutableArray* qkeys = [NSMutableArray array];
+    NSMutableArray* rows = [NSMutableArray array];
+    for (int i = 0; i < gBuyRowCount; i++) {
+        NQSHBuyRow* r = &gBuyRows[i];
+        BOOL ok = NO;
+        NSString* c = [NSString stringWithUTF8String:r->cat ?: ""];
+        switch (cat) {
+            case 0: ok = (r->rtype == 1 || r->rtype == 3); break;
+            case 1: ok = (r->rtype == 1); break;
+            case 2: ok = (r->rtype == 3 && [c isEqualToString:@"Trang bị"]); break;
+            case 3: ok = (r->rtype == 3 && [c isEqualToString:@"Linh vật"]); break;
+            case 4: ok = (r->rtype == 3 && [c hasPrefix:@"Mảnh"]); break;
+            case 5: ok = (r->rtype == 3 && [c isEqualToString:@"Bản vẽ"]); break;
+            case 6: ok = (r->rtype == 3 && ([c isEqualToString:@"Tinh hoa"] || [c isEqualToString:@"Quặng"] || [c isEqualToString:@"Reroll"])); break;
+            default: ok = (r->rtype == 1 || r->rtype == 3);
+        }
+        if (!ok) continue;
+        [rows addObject:[NSValue valueWithPointer:r]];
+        NSString* nm = r->name ? [NSString stringWithUTF8String:r->name] : @"?";
+        NSString* ct = r->cat ? [NSString stringWithUTF8String:r->cat] : @"";
+        NSString* ex = r->extra ? [NSString stringWithUTF8String:r->extra] : @"";
+        [titles addObject:[NSString stringWithFormat:@"%d|%d — %@", r->rtype, r->rid, nm ?: @"?"]];
+        NSUInteger q = 0;
+        NSString* stats = @"";
+        if (r->rtype == 3) {
+            const NQSHItemRow* row = catalog_item(r->rid);
+            if (row) {
+                q = row->q;
+                NSString* qname = (row->q && row->q < 9) ? [NSString stringWithUTF8String:gQualityNames[row->q]] : @"";
+                NSString* attr = (row->attr && row->attr[0]) ? [NSString stringWithUTF8String:row->attr] : @"";
+                NSString* catStr = [NSString stringWithUTF8String:gItemCatNames[row->cat <= 11 ? row->cat : 11]];
+                NSMutableString* st = [NSMutableString stringWithString:@""];
+                if (catStr.length) [st appendString:catStr];
+                if (qname.length) [st appendFormat:@"%@%@", st.length ? @" • " : @"", qname];
+                if (row->line > 0) [st appendFormat:@" • Line %d", row->line];
+                if (attr.length) [st appendFormat:@" • %@", attr];
+                stats = st;
+            }
+        }
+        [subs addObject:[NSString stringWithFormat:@"%@ • %@%@", ct ?: @"", ex ?: @"", stats.length ? [NSString stringWithFormat:@" • %@", stats] : @""]];
+        [qkeys addObject:[NSString stringWithFormat:@"%lu", (unsigned long)q]];
+    }
+    NSInteger already = (NSInteger)self.mailAcc.count;
+    [NQSHChooser showInView:self.view title:[NSString stringWithFormat:@"CHỌN PHẦN THƯỞNG (%d) • đã chọn %ld", (int)rows.count, (long)already] items:titles subtitles:subs searchable:YES rarityKeys:qkeys onPick:^(NSInteger idx) {
+        if (idx < 0 || idx >= (NSInteger)rows.count) return;
+        NQSHBuyRow* r = (NQSHBuyRow*)[rows[idx] pointerValue];
+        NSString* nm = r->name ? [NSString stringWithUTF8String:r->name] : @"?";
+        int rtype = r->rtype, rid = r->rid;
+        [self showNumberSheet:[NSString stringWithFormat:@"%d|%d — %@", rtype, rid, nm] subtitle:@"Nhập số lượng cho phần thưởng này" initial:@"1" applyTitle:@"Thêm vào thư" onApply:^(NSString* text) {
+            int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
+            if (!self.mailAcc) self.mailAcc = [NSMutableArray array];
+            NSString* tok = [NSString stringWithFormat:@"%d,%d,%d", rtype, rid, cnt];
+            [self.mailAcc addObject:tok];
+            [self toast:[NSString stringWithFormat:@"Đã thêm %@ (%ld mục)", tok, (long)self.mailAcc.count]];
+            [self chooseMailReward];
+        }];
+    }];
+}
+- (void)promptMailRewardTitle {
+    if (!self.mailAcc || self.mailAcc.count == 0) { [self toast:@"Chưa chọn phần thưởng nào"]; return; }
+    NSString* joined = [self.mailAcc componentsJoinedByString:@";"];
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Tạo thư thưởng" message:[NSString stringWithFormat:@"%ld phần thưởng: %@", (long)self.mailAcc.count, joined] preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"Tiêu đề thư"; tf.text = @"Phần thưởng NQSH"; }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Gửi thư" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* title = ac.textFields[0].text.length ? ac.textFields[0].text : @"Phần thưởng NQSH";
+        BOOL ok = add_reward_mail(title, @"Phần thưởng từ NQSH Menu", joined);
+        [self toast:ok ? @"Đã tạo thư thưởng" : @"LỖI tạo thư"];
+        nqsh_copy_debug_to_clipboard(ok ? [NSString stringWithFormat:@"add_reward_mail OK: %@", joined] : @"add_reward_mail FAILED");
+        if (ok) [self.mailAcc removeAllObjects];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+- (void)promptMailReward {
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Thư thưởng" message:@"format RewardString: type,id,count (vd 1,2,100 hoặc 3,30201,5)" preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"RewardString"; tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation; }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField* tf) { tf.placeholder = @"Tiêu đề (tuỳ chọn)"; }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Tạo thư" style:UIAlertActionStyleDefault handler:^(UIAlertAction* a) {
+        NSString* rs = [ac.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (rs.length == 0) { [self toast:@"Thiếu RewardString"]; return; }
+        NSString* title = ac.textFields[1].text.length ? ac.textFields[1].text : @"Phần thưởng NQSH";
+        BOOL ok = add_reward_mail(title, @"Phần thưởng từ NQSH Menu", rs);
+        [self toast:ok ? @"Đã tạo thư thưởng" : @"LỖI tạo thư"];
+        nqsh_copy_debug_to_clipboard(ok ? @"add_reward_mail OK" : @"add_reward_mail FAILED");
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
