@@ -46,7 +46,8 @@ extern "C" void MSHookFunction(void* symbol, void* replace, void** result);
 #define RVA_SEASONLOCK_ON_GUARD           0x23EFA80  // SeasonLockGuard.OnGuardSignal(CheatCode)
 #define RVA_ANTICHEAT_CHECK_DAMAGE        0x23EBB40  // AntiCheatChecks.CheckDamageDealt
 #define RVA_ANTICHEAT_CHECK_HEADSHOT      0x23EBFC4  // AntiCheatChecks.CheckHeadShotRate
-#define RVA_PLAYFAB_EXEC_CLOUDSCRIPT      0x2318360  // PlayFabManager.ExecuteCloudScript(this, string name, object params, Action<bool,object> cb)
+#define RVA_PLAYFAB_EXEC_CLOUDSCRIPT      0x2318360
+#define RVA_SPECIALPACK_GETLIMITLEFT      0x2344514  // LocalSave.ShopSpecialPackData.GetLimitLeft(this, id)  // PlayFabManager.ExecuteCloudScript(this, string name, object params, Action<bool,object> cb)
 
 // ---------------------------------------------------------------------------
 // IL2CPP runtime API (exported by UnityFramework, resolved with dlsym)
@@ -267,6 +268,8 @@ static void (*orig_seasonOnGuard)(void*, int);
 static void (*orig_checkDamage)(void*, void*, int64_t);
 static void (*orig_checkHeadshot)(float);
 static void (*orig_execCloudScript)(void*, void*, void*, void*);
+static int (*orig_getLimitLeft)(void*, int);
+static int h_getLimitLeft(void* self, int id);
 
 static void h_reportCode(int code) {
     LOG(@"anti-cheat ReportCode(%d) blocked", code);
@@ -342,6 +345,7 @@ static void hook_anticheat(void) {
     MSHookFunction(checkDamage, (void*)h_checkDamage, (void**)&orig_checkDamage);
     MSHookFunction(checkHeadshot, (void*)h_checkHeadshot, (void**)&orig_checkHeadshot);
     MSHookFunction(execCloudScript, (void*)h_execCloudScript, (void**)&orig_execCloudScript);
+    if (gUnityBase) MSHookFunction((void*)(gUnityBase + RVA_SPECIALPACK_GETLIMITLEFT), (void*)h_getLimitLeft, (void**)&orig_getLimitLeft);
     LOG(@"anti-cheat hooks installed (13)");
 }
 
@@ -640,6 +644,21 @@ static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
            rbStr ? nsstr((Il2CppString*)rbStr) : @"(null)", reward);
     LOG(@"shop config patched: RewardString=%@", reward);
     return YES;
+}
+
+static BOOL gAutoResetBought = YES;
+static int h_getLimitLeft(void* self, int id) {
+    if (gAutoResetBought) {
+        Il2CppObject* rec = get_special_pack_record(id);
+        if (rec) {
+            Il2CppClass* rcls = il2cpp_object_get_class(rec);
+            Il2CppField* flim = il2cpp_class_get_field_from_name(rcls, "Limit");
+            int32_t lim = 0;
+            if (flim) il2cpp_field_get_value(rec, flim, &lim);
+            if (lim > 0) return lim; // show/allow full limit => purchased count effectively auto-reset
+        }
+    }
+    return orig_getLimitLeft ? orig_getLimitLeft(self, id) : 0;
 }
 
 static BOOL add_item_direct(int itemId, int count) {
@@ -2201,8 +2220,9 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"currency_all" title:@"Edit tất cả tiền tệ" detail:@"Nhập số cho từng loại trong 1 bảng"]];
     [self addSection:@"TIỀN TỆ" rows:rows];
     rows = [NSMutableArray array];
-    [rows addObject:[self row:@"shop_config" title:@"Chỉnh Shop Config (RewardString)" detail:@"Chọn loại: tiền tệ / trang bị / linh vật / mảnh / bản vẽ / avatar / khung / danh hiệu"]];
+    [rows addObject:[self row:@"shop_config" title:@"Chỉnh Shop Config (RewardString)" detail:@"Chọn loại: tiền tệ / trang bị / linh vật / mảnh / bản vẽ / nguyên liệu (có rarity + stats)"]];
     [rows addObject:[self row:@"shop_config_manual" title:@"Nhập RewardString thủ công" detail:@"type,id,count → ghi vào ConfigTDShopSpecialPack ID 1"]];
+    [rows addObject:[self row:@"shop_autoreset" title:[NSString stringWithFormat:@"Auto reset lượt mua: %@", gAutoResetBought ? @"BẬT" : @"TẮT"] detail:@"Luôn hiển thị/cho phép mua đủ Limit (GetLimitLeft hook)"]];
     [self addSection:@"SHOP CONFIG (Giá 1 Vàng, Limit 999)" rows:rows];
     rows = [NSMutableArray array];
     [rows addObject:[self row:@"grant_title" title:@"Danh hiệu (Title)" detail:@"Chọn ID → nhập số lần"]];
@@ -2245,6 +2265,7 @@ static NSArray* catalog_lines(NSString* blob) {
     else if ([kind isEqualToString:@"currency_all"]) [self chooseAllCurrencyInput];
     else if ([kind isEqualToString:@"shop_config"]) [self chooseShopConfig];
     else if ([kind isEqualToString:@"shop_config_manual"]) [self promptManualShopConfig];
+    else if ([kind isEqualToString:@"shop_autoreset"]) { gAutoResetBought = !gAutoResetBought; [self buildSections]; [self.table reloadData]; [self toast:[NSString stringWithFormat:@"Auto reset lượt mua: %@", gAutoResetBought ? @"BẬT" : @"TẮT"]]; }
     else if ([kind isEqualToString:@"grant_title"]) [self chooseTitle];
     else if ([kind isEqualToString:@"grant_frame"]) [self chooseGrantsKind:1];
     else if ([kind isEqualToString:@"grant_avatar"]) [self chooseGrantsKind:2];
@@ -2270,8 +2291,9 @@ static NSArray* catalog_lines(NSString* blob) {
     tl.textColor = [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0];
     tl.font = [UIFont boldSystemFontOfSize:15]; tl.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [box addSubview:tl];
-    UILabel* sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 48, box.bounds.size.width - 32, 24)];
-    sub.text = subtitle; sub.textColor = [UIColor colorWithWhite:0.7 alpha:1]; sub.font = [UIFont systemFontOfSize:12];
+    UILabel* sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 44, box.bounds.size.width - 32, 34)];
+    sub.text = subtitle; sub.textColor = [UIColor colorWithWhite:0.7 alpha:1]; sub.font = [UIFont systemFontOfSize:11];
+    sub.numberOfLines = 2;
     sub.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [box addSubview:sub];
     UITextField* tf = [[UITextField alloc] initWithFrame:CGRectMake(16, 78, box.bounds.size.width - 32, 40)];
@@ -2465,8 +2487,10 @@ static NSArray* catalog_lines(NSString* blob) {
 }
 - (void)chooseShopConfigCategory:(NSInteger)cat {
     load_buy_config();
+    load_catalog_blobs();
     NSMutableArray* titles = [NSMutableArray array];
     NSMutableArray* subs = [NSMutableArray array];
+    NSMutableArray* qkeys = [NSMutableArray array];
     NSMutableArray* rows = [NSMutableArray array];
     for (int i = 0; i < gBuyRowCount; i++) {
         NQSHBuyRow* r = &gBuyRows[i];
@@ -2488,19 +2512,45 @@ static NSArray* catalog_lines(NSString* blob) {
         NSString* ct = r->cat ? [NSString stringWithUTF8String:r->cat] : @"";
         NSString* ex = r->extra ? [NSString stringWithUTF8String:r->extra] : @"";
         [titles addObject:[NSString stringWithFormat:@"%d|%d — %@", r->rtype, r->rid, nm ?: @"?"]];
-        [subs addObject:[NSString stringWithFormat:@"%@ • %@", ct ?: @"", ex ?: @""]];
+        NSUInteger q = 0;
+        NSString* stats = @"";
+        if (r->rtype == 3) {
+            const NQSHItemRow* row = catalog_item(r->rid);
+            if (row) {
+                q = row->q;
+                NSString* qname = (row->q && row->q < 9) ? [NSString stringWithUTF8String:gQualityNames[row->q]] : @"";
+                NSString* attr = (row->attr && row->attr[0]) ? [NSString stringWithUTF8String:row->attr] : @"";
+                NSString* attrUp = (row->attrUp && row->attrUp[0]) ? [NSString stringWithUTF8String:row->attrUp] : @"";
+                NSString* catStr = [NSString stringWithUTF8String:gItemCatNames[row->cat <= 11 ? row->cat : 11]];
+                NSMutableString* st = [NSMutableString stringWithString:@""];
+                if (catStr.length) [st appendString:catStr];
+                if (qname.length) [st appendFormat:@"%@%@", st.length ? @" • " : @"", qname];
+                if (row->line > 0) [st appendFormat:@" • Line %d", row->line];
+                if (attr.length) [st appendFormat:@" • %@", attr];
+                if (attrUp.length && ![attrUp isEqualToString:@"0"]) [st appendFormat:@" (up: %@)", attrUp];
+                stats = st;
+            }
+        }
+        NSString* sub = [NSString stringWithFormat:@"%@ • %@%@", ct ?: @"", ex ?: @"", stats.length ? [NSString stringWithFormat:@" • %@", stats] : @""];
+        [subs addObject:sub];
+        [qkeys addObject:[NSString stringWithFormat:@"%lu", (unsigned long)q]];
     }
-    [NQSHChooser showInView:self.view title:[NSString stringWithFormat:@"SHOP CONFIG (%d)", (int)rows.count] items:titles subtitles:subs searchable:YES onPick:^(NSInteger idx) {
+    [NQSHChooser showInView:self.view title:[NSString stringWithFormat:@"SHOP CONFIG (%d)", (int)rows.count] items:titles subtitles:subs searchable:YES rarityKeys:qkeys onPick:^(NSInteger idx) {
         if (idx < 0 || idx >= (NSInteger)rows.count) return;
         NQSHBuyRow* r = (NQSHBuyRow*)[rows[idx] pointerValue];
-        [self showShopConfigQty:@{@"type": @(r->rtype), @"id": @(r->rid), @"name": [NSString stringWithUTF8String:r->name ?: ""]}];
+        NSString* nm = r->name ? [NSString stringWithUTF8String:r->name] : @"?";
+        NSString* ct = r->cat ? [NSString stringWithUTF8String:r->cat] : @"";
+        NSString* stats = (idx < (NSInteger)subs.count) ? subs[idx] : @"";
+        [self showShopConfigQty:@{@"type": @(r->rtype), @"id": @(r->rid), @"name": nm ?: @"?", @"detail": [NSString stringWithFormat:@"%@ (%@)", stats ?: @"", ct ?: @""]}];
     }];
 }
 - (void)showShopConfigQty:(NSDictionary*)row {
     int rtype = [row[@"type"] intValue], rid = [row[@"id"] intValue];
     NSString* name = row[@"name"] ?: @"";
     NSString* title = [NSString stringWithFormat:@"%d|%d — %@", rtype, rid, name];
-    [self showNumberSheet:title subtitle:@"Nhập số lượng (ShopType=1, PurchaseType=3, Limit=999, Price=1)" initial:@"1" applyTitle:@"Ghi vào Shop Config" onApply:^(NSString* text) {
+    NSString* det = row[@"detail"] ?: @"";
+    NSString* sub = [NSString stringWithFormat:@"%@\nNhập số lượng (PurchaseType=3, Limit=999, Price=1)", det];
+    [self showNumberSheet:title subtitle:sub initial:@"1" applyTitle:@"Ghi vào Shop Config" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         BOOL ok = patch_shop_config(rtype, rid, cnt);
         [self toast:[NSString stringWithFormat:@"%@ RewardString %d,%d,%d", ok ? @"Đã ghi" : @"LỖI ghi", rtype, rid, cnt]];
@@ -2542,11 +2592,13 @@ static NSArray* catalog_lines(NSString* blob) {
         [titles addObject:[NSString stringWithFormat:@"%d — %@", r->id, nm]];
         const char* qa = (r->q && r->q < 9) ? gQualityNames[r->q] : "";
         NSString* attr = (r->attr && r->attr[0]) ? [NSString stringWithUTF8String:r->attr] : @"";
+        NSString* attrUp = (r->attrUp && r->attrUp[0] && strcmp(r->attrUp, "0") != 0) ? [NSString stringWithUTF8String:r->attrUp] : @"";
         NSString* catStr = [NSString stringWithUTF8String:gItemCatNames[r->cat <= 11 ? r->cat : 11]];
         NSString* qStr = qa[0] ? [NSString stringWithUTF8String:qa] : @"";
-        NSString* sub = [NSString stringWithFormat:@"%@%@%@%@%@", catStr, qStr.length ? @" • " : @"", qStr,
+        NSString* sub = [NSString stringWithFormat:@"%@%@%@%@%@%@%@", catStr, qStr.length ? @" • " : @"", qStr,
                          r->line > 0 ? [NSString stringWithFormat:@" • Line %d", r->line] : @"",
-                         attr.length ? [NSString stringWithFormat:@" • %@", attr] : @""];
+                         attr.length ? [NSString stringWithFormat:@" • %@", attr] : @"",
+                         attrUp.length ? [NSString stringWithFormat:@" (up: %@)", attrUp] : @"", @""];
         [subs addObject:sub];
         [qkeys addObject:[NSString stringWithFormat:@"%d", r->q]];
     }
