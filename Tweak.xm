@@ -533,67 +533,101 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
 // Add item/equip/gem DIRECTLY to player inventory.
 // Official game flow: LocalSave.AddProp(DropModel.DropData item) -> creates EquipOne and calls EquipData.AddEquipInternal(one, source=0).
 // Buy item like the shop: price = 1 gold (Bạc) for the whole quantity being added.
-static BOOL add_item_direct(int itemId, int count) {
-    if (itemId <= 0) return NO;
+static Il2CppObject* get_special_pack_record(int recId) {
     ensure_game_classes();
-    Il2CppObject* save = getsave();
-    if (!save || !gLocalSaveClass) { ERRLOG(@"add_item_direct: save null"); return NO; }
-    int cnt = count > 0 ? count : 1;
-    // === Buy workflow: check balance -> Modify_Gold(eSpend) -> grant via AddProp ===
-    int64_t goldBefore = get_currency(save, @"GetGold", YES);
-    if (goldBefore < 1) { ERRLOG(@"add_item_direct: not enough gold (have %lld) price=1", goldBefore); nqsh_copy_debug_to_clipboard(@"not enough gold"); return NO; }
-    // LocalSave.Modify_Gold(long gold, ModifyCurrencyType eSpend=0, bool updateui=true, ResourceItem context=0, ResourceItemType item_type=0)
-    {
-        Il2CppMethod* mg = find_method_by_paramtype(gLocalSaveClass, "Modify_Gold", 5, "Int64", NULL);
-        if (!mg) mg = il2cpp_class_get_method_from_name(gLocalSaveClass, "Modify_Gold", 5);
-        if (mg) {
-            int64_t delta = -1;
-            int32_t spend = 0; // ModifyCurrencyType.eSpend
-            uint8_t updateui = 1;
-            int32_t ctx = 0, itype = 0;
-            void* ma[5] = { &delta, &spend, &updateui, &ctx, &itype };
-            Il2CppObject* mexc = NULL;
-            il2cpp_runtime_invoke(mg, save, ma, &mexc);
-            ERRLOG(@"buy: Modify_Gold(-1) eSpend exc=%p", mexc);
-        } else {
-            ERRLOG(@"buy: Modify_Gold not found, fallback set_currency_abs");
-            set_currency_abs(save, CK_GOLD_LONG, goldBefore - 1, @"Bạc");
-        }
-    }
-    ERRLOG(@"buy item=%d qty=%d price=1 gold (gold %lld -> %lld)", itemId, cnt, goldBefore, goldBefore - 1);
-    BOOL anyOk = NO;
-    for (int i = 0; i < cnt; i++) {
-        Il2CppObject* drop = create_dropdata(itemId, 1);
-        if (!drop) { ERRLOG(@"add_item_direct: create_dropdata failed at %d", i); break; }
-        Il2CppMethod* addProp = find_method_by_paramtype(gLocalSaveClass, "AddProp", 1, "DropData", NULL);
-        if (!addProp) { ERRLOG(@"add_item_direct: AddProp(DropData) not found"); break; }
-        void* a2[1] = { &drop };
-        Il2CppObject* exc = NULL;
-        il2cpp_runtime_invoke(addProp, save, a2, &exc);
-        if (exc) { ERRLOG(@"add_item_direct: AddProp exception exc=%p at %d", exc, i); break; }
-        anyOk = YES;
-    }
-    if (!anyOk) {
-        // refund 1 gold on failure (Modify_Gold +1 eEarn)
-        {
-            Il2CppMethod* mg = find_method_by_paramtype(gLocalSaveClass, "Modify_Gold", 5, "Int64", NULL);
-            if (!mg) mg = il2cpp_class_get_method_from_name(gLocalSaveClass, "Modify_Gold", 5);
-            if (mg) {
-                int64_t delta = 1; int32_t earn = 1; uint8_t updateui = 1; int32_t ctx = 0, itype = 0;
-                void* ma[5] = { &delta, &earn, &updateui, &ctx, &itype };
-                Il2CppObject* mexc = NULL;
-                il2cpp_runtime_invoke(mg, save, ma, &mexc);
-            } else {
-                int64_t g2 = get_currency(save, @"GetGold", YES);
-                set_currency_abs(save, CK_GOLD_LONG, g2 + 1, @"Bạc");
+    Il2CppClass* cm = find_class("", "ConfigManager");
+    if (!cm) { ERRLOG(@"ConfigManager class not found"); return NULL; }
+    Il2CppObject* inst = NULL;
+    // ConfigManager : Singleton<ConfigManager> (MonoBehaviour) -> locate instance via Resources.FindObjectsOfTypeAll
+    if (gResourcesClass && gObjectClass && il2cpp_type_get_object) {
+        Il2CppObject* typeObj = il2cpp_type_get_object(il2cpp_class_get_type(cm));
+        void* ta[1] = { &typeObj };
+        Il2CppObject* arr = call_method(NULL, gResourcesClass, "FindObjectsOfTypeAll", 1, ta, NULL);
+        if (arr) {
+            uint32_t len = il2cpp_array_length((Il2CppArray*)arr);
+            void* vec = *(void**)((uint8_t*)arr + 0x20);
+            for (uint32_t i = 0; i < len; i++) {
+                Il2CppObject* o = *(Il2CppObject**)((uint8_t*)vec + i * 8);
+                if (!o) continue;
+                const char* kn = il2cpp_class_get_name(il2cpp_object_get_class(o));
+                if (kn && strcmp(kn, "ConfigManager") == 0) { inst = o; break; }
             }
         }
-        ERRLOG(@"add_item_direct failed -> refunded 1 gold");
     }
-    LOG(@"add_item_direct(%d,%d) -> %d", itemId, cnt, anyOk ? 1 : 0);
-    return anyOk;
+    if (!inst) {
+        Il2CppMethod* instM = il2cpp_class_get_method_from_name(cm, "get_Instance", 0);
+        if (instM) { Il2CppObject* exc0 = NULL; inst = il2cpp_runtime_invoke(instM, NULL, NULL, &exc0); }
+    }
+    if (!inst) { ERRLOG(@"ConfigManager instance null"); return NULL; }
+    Il2CppClass* instCls = il2cpp_object_get_class(inst);
+    Il2CppField* f = il2cpp_class_get_field_from_name(instCls, "configTDShopSpecialPack");
+    if (!f) { ERRLOG(@"configTDShopSpecialPack field not found"); return NULL; }
+    Il2CppObject* table = il2cpp_field_get_value_object(f, inst);
+    if (!table) { ERRLOG(@"configTDShopSpecialPack table null"); return NULL; }
+    Il2CppClass* tcls = il2cpp_object_get_class(table);
+    int32_t id = recId; void* a[1] = { &id };
+    Il2CppMethod* getM = il2cpp_class_get_method_from_name(tcls, "GetConfigByID", 1);
+    if (!getM) { ERRLOG(@"ConfigTDShopSpecialPack.GetConfigByID not found"); return NULL; }
+    Il2CppObject* exc = NULL;
+    Il2CppObject* rec = il2cpp_runtime_invoke(getM, table, a, &exc);
+    if (!rec) {
+        // Fallback: Records list _items[0]
+        Il2CppMethod* recM = il2cpp_class_get_method_from_name(tcls, "get_Records", 0);
+        Il2CppObject* list = recM ? il2cpp_runtime_invoke(recM, table, NULL, &exc) : NULL;
+        if (list) {
+            void* itemsArr = *(void**)((uint8_t*)list + 0x10);
+            int32_t sz = *(int32_t*)((uint8_t*)list + 0x18);
+            if (itemsArr && sz > 0) {
+                void* vec = *(void**)((uint8_t*)itemsArr + 0x20);
+                rec = *(Il2CppObject**)((uint8_t*)vec); // [0]
+            }
+        }
+    }
+    LOG(@"special pack record(%d) = %p", recId, rec);
+    return rec;
 }
 
+static BOOL buy_via_special_pack_type(int rewardType, int rewardId, int count) {
+    if (rewardId <= 0) return NO;
+    (void)kBuyConfigBlob; // embedded full buy-config data (rewardType|rewardId|name|category|extra)
+    ensure_game_classes();
+    Il2CppObject* save = getsave();
+    if (!save) return NO;
+    int cnt = count > 0 ? count : 1;
+    Il2CppObject* rec = get_special_pack_record(1);
+    if (!rec) { ERRLOG(@"special pack record 1 not found"); nqsh_copy_debug_to_clipboard(@"special pack missing"); return NO; }
+    Il2CppClass* rcls = il2cpp_object_get_class(rec);
+    int32_t shopType = 1, purchaseType = 3, limit = 999, price = 1, unlockChapter = 0;
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "ShopType"), &shopType);
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "PurchaseType"), &purchaseType);
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Limit"), &limit);
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "Price"), &price);
+    il2cpp_field_set_value(rec, il2cpp_class_get_field_from_name(rcls, "UnlockChapter"), &unlockChapter);
+    NSString* reward = [NSString stringWithFormat:@"%d,%d,%d", rewardType, rewardId, cnt];
+    Il2CppString* rs = istr(reward);
+    Il2CppField* rf = il2cpp_class_get_field_from_name(rcls, "RewardString");
+    if (rf && rs) il2cpp_field_set_value(rec, rf, &rs);
+    ERRLOG(@"patched special pack record: ID=1 ShopType=1 PurchaseType=3 Limit=999 Price=1 RewardString=%@", reward);
+    // Call ShopDiamondPurchase.TryBuy(record, count=1, context=14) — game workflow: checks limit & diamond, deducts 1 Diamond, AddIDCount, GrantSeeded(RewardString)
+    Il2CppClass* sdp = find_class("", "ShopDiamondPurchase");
+    if (!sdp) sdp = find_class("ShopDiamondPurchase", "ShopDiamondPurchase");
+    if (!sdp) { ERRLOG(@"ShopDiamondPurchase class not found"); return NO; }
+    Il2CppMethod* tryM = find_method_by_paramtype(sdp, "TryBuy", 3, "ConfigTDShopSpecialPackRecord", NULL);
+    if (!tryM) tryM = il2cpp_class_get_method_from_name(sdp, "TryBuy", 3);
+    if (!tryM) { ERRLOG(@"ShopDiamondPurchase.TryBuy(3) not found"); return NO; }
+    int32_t buyCount = 1, context = 14;
+    void* a[3] = { &rec, &buyCount, &context };
+    Il2CppObject* exc = NULL;
+    Il2CppObject* r = il2cpp_runtime_invoke(tryM, NULL, a, &exc);
+    BOOL ok = r ? (*(uint8_t*)il2cpp_object_unbox(r)) != 0 : NO;
+    ERRLOG(@"ShopDiamondPurchase.TryBuy -> exc=%p ok=%d (price=1 diamond, qty=%d)", exc, ok, cnt);
+    if (!ok) nqsh_copy_debug_to_clipboard(@"special pack TryBuy failed");
+    return ok;
+}
+
+static BOOL add_item_direct(int itemId, int count) {
+    return buy_via_special_pack_type(3, itemId, count);
+}
 static BOOL add_item(int itemId, int count) {
     return add_item_direct(itemId, count);
 }
@@ -1256,6 +1290,555 @@ static const char* kCatalogAVATARS =
     "9105|Avatar 9105|4\n"
     "12|Avatar 12|2";
 
+static const char* kBuyConfigBlob =
+    "1|1|B\341\272\241c|Ti\341\273\201n t\341\273\207|Gold\n"
+    "1|2|V\303\240ng|Ti\341\273\201n t\341\273\207|Diamond\n"
+    "1|3|L\306\260\306\241ng Th\341\272\243o|Ti\341\273\201n t\341\273\207|Key\n"
+    "1|4|B\303\271a h\341\273\223i sinh|Ti\341\273\201n t\341\273\207|Reborn\n"
+    "1|5|V\303\251 Th\303\241p|Ti\341\273\201n t\341\273\207|TowerTicket\n"
+    "1|6|\304\220i\341\273\203m Nhi\341\273\207m vu|Ti\341\273\201n t\341\273\207|QuestPoint\n"
+    "1|7|GoldPerHour|Ti\341\273\201n t\341\273\207|GoldPerHour\n"
+    "1|8|V\303\251 V\303\262ng quay|Ti\341\273\201n t\341\273\207|LuckyWheelTicket\n"
+    "1|9|RecurringPoint|Ti\341\273\201n t\341\273\207|RecurringPoint\n"
+    "1|10|1 Ng\303\240y VIP|Ti\341\273\201n t\341\273\207|VIPDuration\n"
+    "1|11|RookieQuestPoint|Ti\341\273\201n t\341\273\207|RookieQuestPoint\n"
+    "1|12|QuickBattleAttemps|Ti\341\273\201n t\341\273\207|QuickBattleAttemps\n"
+    "1|13|1 Ng\303\240y Mi\341\273\205n Qu\341\272\243ng C\303\241o|Ti\341\273\201n t\341\273\207|AdFreeDuration\n"
+    "1|14|Cu\341\273\221c|Ti\341\273\201n t\341\273\207|IslandPickaxe\n"
+    "1|15|D\306\260a H\341\272\245u|Ti\341\273\201n t\341\273\207|Watermelon\n"
+    "1|16|AutoPlayDuration|Ti\341\273\201n t\341\273\207|AutoPlayDuration\n"
+    "1|21|Ch\303\254a B\341\272\241c|Ti\341\273\201n t\341\273\207|KeyChipBoxNormal\n"
+    "1|22|Ch\303\254a Kim c\306\260\306\241ng|Ti\341\273\201n t\341\273\207|KeyChipBoxEpic\n"
+    "1|23|AC|Ti\341\273\201n t\341\273\207|AC\n"
+    "1|24|L\341\273\207nh B\303\240i Th\303\255 Luy\341\273\207n|Ti\341\273\201n t\341\273\207|Ticket_TrialOfStrength\n"
+    "1|25|Ng\303\240 Voi|Ti\341\273\201n t\341\273\207|Ivory\n"
+    "1|26|V\303\251 Khai M\341\273\217|Ti\341\273\201n t\341\273\207|MiningTicket\n"
+    "1|27|\304\220i\341\273\203m nhi\341\273\207m v\341\273\245 ng\303\240y|Ti\341\273\201n t\341\273\207|DailyQuestPoint\n"
+    "1|28|\304\220i\341\273\203m nhi\341\273\207m v\341\273\245 tu\341\272\247n|Ti\341\273\201n t\341\273\207|WeeklyQuestPoint\n"
+    "1|29|G\341\273\227|Ti\341\273\201n t\341\273\207|Lumber\n"
+    "1|30|\304\220\303\241|Ti\341\273\201n t\341\273\207|Stone\n"
+    "1|31|S\341\272\257t|Ti\341\273\201n t\341\273\207|Ore\n"
+    "1|32|V\303\251 Ch\341\272\261n Tinh|Ti\341\273\201n t\341\273\207|ChanTinhTicket\n"
+    "1|37|Xu Lam|Ti\341\273\201n t\341\273\207|ConquestBlueSupply\n"
+    "1|38|Xu V\303\240ng|Ti\341\273\201n t\341\273\207|ConquestGoldSupply\n"
+    "1|39|Huy Hi\341\273\207u Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|ConquestBlueSeal\n"
+    "1|40|Huy Hi\341\273\207u Ho\303\240ng Kim|Ti\341\273\201n t\341\273\207|ConquestGoldSeal\n"
+    "1|41|Xu Lam|Ti\341\273\201n t\341\273\207|BlueSupply\n"
+    "1|42|Xu V\303\240ng|Ti\341\273\201n t\341\273\207|GoldSupply\n"
+    "1|43|Huy Hi\341\273\207u Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|BlueSeal\n"
+    "1|44|Huy Hi\341\273\207u Ho\303\240ng Kim|Ti\341\273\201n t\341\273\207|GoldSeal\n"
+    "1|45|\341\272\244n Quang Vinh|Ti\341\273\201n t\341\273\207|GlorySeal\n"
+    "1|50|P1|Ti\341\273\201n t\341\273\207|P1\n"
+    "1|51|P2|Ti\341\273\201n t\341\273\207|P2\n"
+    "1|52|P3|Ti\341\273\201n t\341\273\207|P3\n"
+    "1|60|Kh\341\272\277 V\303\240ng|Ti\341\273\201n t\341\273\207|JadeToken\n"
+    "1|61|X\303\272c X\341\272\257c|Ti\341\273\201n t\341\273\207|MonopolyDice\n"
+    "1|62|Ph\303\271 Hi\341\273\207u Khoa B\341\272\243ng|Ti\341\273\201n t\341\273\207|KhoaCuToken\n"
+    "1|63|T\303\272i C\341\272\251m Nang|Ti\341\273\201n t\341\273\207|KhoaCuHintBag\n"
+    "1|64|B\303\272t L\303\264ng|Ti\341\273\201n t\341\273\207|KhoaCuBrush\n"
+    "1|65|\304\220i\341\273\203m \304\220\341\272\245u Tr\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|ArenaPoint\n"
+    "1|66|PvPTicket|Ti\341\273\201n t\341\273\207|PvPTicket\n"
+    "1|67|Chu\303\264ng Gi\303\241ng Sinh|Ti\341\273\201n t\341\273\207|XmasBell\n"
+    "1|68|B\303\264ng Tuy\341\272\277t|Ti\341\273\201n t\341\273\207|XmasSnowflake\n"
+    "1|101|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_1\n"
+    "1|102|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_2\n"
+    "1|103|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_3\n"
+    "1|104|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_4\n"
+    "1|105|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - B\341\272\245t Di\341\273\207t|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_5\n"
+    "1|106|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - T\341\273\221i Th\306\260\341\273\243ng|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_6\n"
+    "1|107|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - Th\341\272\247n Th\303\241nh|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_7\n"
+    "1|108|V\341\272\255t ph\341\272\251m ng\341\272\253u nhi\303\252n - Saitama|Ti\341\273\201n t\341\273\207|Equip_Random_Quality_8\n"
+    "1|111|V\305\251 kh\303\255 ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|WeaponRandomCommon\n"
+    "1|112|V\305\251 kh\303\255 ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|WeaponRandomRare\n"
+    "1|113|V\305\251 kh\303\255 ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|WeaponRandomEpic\n"
+    "1|114|V\305\251 kh\303\255 ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|WeaponRandomLegendary\n"
+    "1|115|WeaponRandomImmortal|Ti\341\273\201n t\341\273\207|WeaponRandomImmortal\n"
+    "1|116|WeaponRandomUltimate|Ti\341\273\201n t\341\273\207|WeaponRandomUltimate\n"
+    "1|121|Gi\303\241p ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|ArmorRandomCommon\n"
+    "1|122|Gi\303\241p ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|ArmorRandomRare\n"
+    "1|123|Gi\303\241p ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|ArmorRandomEpic\n"
+    "1|124|Gi\303\241p ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|ArmorRandomLegendary\n"
+    "1|125|ArmorRandomImmortal|Ti\341\273\201n t\341\273\207|ArmorRandomImmortal\n"
+    "1|126|ArmorRandomUltimate|Ti\341\273\201n t\341\273\207|ArmorRandomUltimate\n"
+    "1|141|Gi\303\240y ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|BoostRandomCommon\n"
+    "1|142|Gi\303\240y ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|BoostRandomRare\n"
+    "1|143|Gi\303\240y ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|BoostRandomEpic\n"
+    "1|144|Gi\303\240y ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|BoostRandomLegendary\n"
+    "1|145|BoostRandomImmortal|Ti\341\273\201n t\341\273\207|BoostRandomImmortal\n"
+    "1|146|BoostRandomUltimate|Ti\341\273\201n t\341\273\207|BoostRandomUltimate\n"
+    "1|151|N\303\263n ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|HelmetRandomCommon\n"
+    "1|152|N\303\263n ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|HelmetRandomRare\n"
+    "1|153|N\303\263n ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|HelmetRandomEpic\n"
+    "1|154|N\303\263n ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|HelmetRandomLegendary\n"
+    "1|155|HelmetRandomImmortal|Ti\341\273\201n t\341\273\207|HelmetRandomImmortal\n"
+    "1|156|HelmetRandomUltimate|Ti\341\273\201n t\341\273\207|HelmetRandomUltimate\n"
+    "1|161|Tr\341\273\243 th\341\273\247 ng\341\272\253u nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|AccessoryRandomCommon\n"
+    "1|162|Tr\341\273\243 th\341\273\247 ng\341\272\253u nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|AccessoryRandomRare\n"
+    "1|163|Tr\341\273\243 th\341\273\247 ng\341\272\253u nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|AccessoryRandomEpic\n"
+    "1|164|Tr\341\273\243 th\341\273\247 ng\341\272\253u nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|AccessoryRandomLegendary\n"
+    "1|165|AccessoryRandomImmortal|Ti\341\273\201n t\341\273\207|AccessoryRandomImmortal\n"
+    "1|166|AccessoryRandomUltimate|Ti\341\273\201n t\341\273\207|AccessoryRandomUltimate\n"
+    "1|201|B\341\272\243n V\341\272\275 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|EquipExp_Random\n"
+    "1|202|Tinh Hoa Thi\303\252n Ph\303\272|Ti\341\273\201n t\341\273\207|SoulStone\n"
+    "1|203|M\341\272\243nh T\306\260\341\273\233ng Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|General_Fragment_Random\n"
+    "1|204|M\341\272\243nh B\341\272\243o V\341\272\255t Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|ArtifactFragment_Random\n"
+    "1|205|M\341\272\243nh B\341\272\243o V\341\272\255t Hi\341\272\277m Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|RareArtifactFragment_Random\n"
+    "1|206|M\341\272\243nh B\341\272\243o V\341\272\255t S\341\273\255 Thi Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|EpicArtifactFragment_Random\n"
+    "1|207|M\341\272\243nh B\341\272\243o V\341\272\255t Huy\341\273\201n Tho\341\272\241i Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|LegendArtifactFragment_Random\n"
+    "1|301|Qu\341\272\243ng c\303\241o Mi\341\273\205n ph\303\255|Ti\341\273\201n t\341\273\207|\n"
+    "1|600|Ph\341\272\247n Qu\303\240 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Random_Chest\n"
+    "1|601|Normal_Pass_Chest|Ti\341\273\201n t\341\273\207|Normal_Pass_Chest\n"
+    "1|602|Rare_Pass_Chest|Ti\341\273\201n t\341\273\207|Rare_Pass_Chest\n"
+    "1|603|Epic_Pass_Chest|Ti\341\273\201n t\341\273\207|Epic_Pass_Chest\n"
+    "1|604|Legend_Pass_Chest|Ti\341\273\201n t\341\273\207|Legend_Pass_Chest\n"
+    "1|605|R\306\260\306\241ng B\303\241u V\341\272\255t V\303\240ng|Ti\341\273\201n t\341\273\207|Gift_Chest\n"
+    "1|606|R\306\260\306\241ng B\303\241u V\341\272\255t V\303\240ng Kh\341\273\225ng L\341\273\223|Ti\341\273\201n t\341\273\207|Gift_Chest_Large\n"
+    "1|1001|Kinh Nghi\341\273\207m Chi\341\272\277n \304\220\341\272\245u|Ti\341\273\201n t\341\273\207|LevelExp\n"
+    "1|1002|B\341\272\241c|Ti\341\273\201n t\341\273\207|BattleGold\n"
+    "1|1003|V\303\240ng|Ti\341\273\201n t\341\273\207|BattleDiamond\n"
+    "1|1101|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - Th\306\260\341\273\235ng|Ti\341\273\201n t\341\273\207|Chip_Random_Common\n"
+    "1|1102|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - T\341\273\221t|Ti\341\273\201n t\341\273\207|Chip_Random_Fine\n"
+    "1|1103|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - Hi\341\272\277m|Ti\341\273\201n t\341\273\207|Chip_Random_Rare\n"
+    "1|1104|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - S\341\273\255 Thi|Ti\341\273\201n t\341\273\207|Chip_Random_Epic\n"
+    "1|1105|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - Huy\341\273\201n Tho\341\272\241i|Ti\341\273\201n t\341\273\207|Chip_Random_Legendary\n"
+    "1|1106|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - T\341\273\221i Th\306\260\341\273\243ng|Ti\341\273\201n t\341\273\207|Chip_Random_Ultimate\n"
+    "1|1107|Linh V\341\272\255t Ng\341\272\253u Nhi\303\252n - Th\341\272\247n Th\303\241nh|Ti\341\273\201n t\341\273\207|Chip_Random_Godlike\n"
+    "1|2000|CustomParticle|Ti\341\273\201n t\341\273\207|CustomParticle\n"
+    "1|2031|M\341\272\243nh T\306\260\341\273\233ng Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|General_Fragment_Random_VN\n"
+    "1|2032|M\341\272\243nh T\306\260\341\273\233ng Ng\341\273\245y Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|2033|M\341\272\243nh T\306\260\341\273\233ng Ng\303\264 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|3001|FTVPoint|Ti\341\273\201n t\341\273\207|FTVPoint\n"
+    "1|3002|QPoint|Ti\341\273\201n t\341\273\207|QPoint\n"
+    "1|3003|RootToken|Ti\341\273\201n t\341\273\207|RootToken\n"
+    "1|10012345|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|11000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_1_Common\n"
+    "1|11200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_1_Common_Fine\n"
+    "1|11230000|Trang B\341\273\213 Hi\341\272\277m - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_1_Common_Rare\n"
+    "1|11234000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_1_Common_Epic\n"
+    "1|12000000|Trang b\341\273\213 T\341\273\221t - B\341\272\255c 1 ng\341\272\253u nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|12345000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 1 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|14000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 1|Ti\341\273\201n t\341\273\207|\n"
+    "1|21000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 2 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_2_Common\n"
+    "1|21200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 2 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_2_Common_Fine\n"
+    "1|21230000|Trang B\341\273\213 Hi\341\272\277m - B\341\272\255c 2 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_2_Common_Rare\n"
+    "1|21234000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 2 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_2_Common_Epic\n"
+    "1|22000000|Trang b\341\273\213 T\341\273\221t - B\341\272\255c 2 ng\341\272\253u nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|22345000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 2 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|24000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 2|Ti\341\273\201n t\341\273\207|\n"
+    "1|31000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 3 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_3_Common\n"
+    "1|31200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 3  Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_3_Common_Fine\n"
+    "1|31230000|Trang B\341\273\213 Hi\341\272\277m - B\341\272\255c 3 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_3_Common_Rare\n"
+    "1|31234000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 3 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_3_Common_Epic\n"
+    "1|32345000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 3 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|34000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 3|Ti\341\273\201n t\341\273\207|\n"
+    "1|41000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 4 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_4_Common\n"
+    "1|41200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 4 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_4_Common_Fine\n"
+    "1|41230000|Trang B\341\273\213 Hi\341\272\277m - B\341\272\255c 4 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_4_Common_Rare\n"
+    "1|41234000|Trang B\341\273\213 S\341\273\255 Thi -  B\341\272\255c 4 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|Gear_Random_Tier_4_Common_Epic\n"
+    "1|42345000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 4 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|44000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 4|Ti\341\273\201n t\341\273\207|\n"
+    "1|51000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 5 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|51200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 5 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|52345000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 5 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|54000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 5|Ti\341\273\201n t\341\273\207|\n"
+    "1|55000000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 5|Ti\341\273\201n t\341\273\207|\n"
+    "1|61000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 6 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|61200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 6 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|64000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 6|Ti\341\273\201n t\341\273\207|\n"
+    "1|65000000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 6|Ti\341\273\201n t\341\273\207|\n"
+    "1|71000000|Trang B\341\273\213 Th\306\260\341\273\235ng - B\341\272\255c 7 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|71200000|Trang B\341\273\213 T\341\273\221t - B\341\272\255c 7 Ng\341\272\253u Nhi\303\252n|Ti\341\273\201n t\341\273\207|\n"
+    "1|74000000|Trang B\341\273\213 S\341\273\255 Thi - B\341\272\255c 7|Ti\341\273\201n t\341\273\207|\n"
+    "1|75000000|Trang B\341\273\213 Huy\341\273\201n Tho\341\272\241i - B\341\272\255c 7|Ti\341\273\201n t\341\273\207|\n"
+    "3|30101|B\341\272\243n V\341\272\275 V\305\251 Kh\303\255|B\341\272\243n v\341\272\275|Weapon\n"
+    "3|30102|B\341\272\243n V\341\272\275 Gi\303\241p|B\341\272\243n v\341\272\275|Armor\n"
+    "3|30103|B\341\272\243n V\341\272\275 M\305\251|B\341\272\243n v\341\272\275|Helm\n"
+    "3|30104|B\341\272\243n V\341\272\275 Gi\303\240y|B\341\272\243n v\341\272\275|Shoes\n"
+    "3|30105|B\341\272\243n V\341\272\275 Nh\341\272\253n|B\341\272\243n v\341\272\275|Ring\n"
+    "3|30106|B\341\272\243n V\341\272\275 \341\272\244n|B\341\272\243n v\341\272\275|Necklace\n"
+    "3|30201|Tinh Hoa Thi\303\252n Ph\303\272|Tinh hoa|SoulStone - hero talent\n"
+    "3|30302|H\341\273\217a Long T\306\260\341\273\233ng Qu\303\242n - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|QuangTrung's Fragment\n"
+    "3|30303|Thi\341\272\277t Th\306\260\306\241ng V\341\273\207 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|TranHungDao's Fragment\n"
+    "3|30304|Phong Tr\341\272\255n S\306\260 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|NguyenTrai's Fragment\n"
+    "3|30305|Th\341\273\247y S\306\260 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|NgoQuyen's Fragment\n"
+    "3|30306|Ho\303\240ng Kim T\306\260\341\273\233ng Qu\303\242n - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|LyThuongKiet's Fragment\n"
+    "3|30307|Th\341\272\247n Ti\341\273\205n - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|PhamNguLao's Fragment\n"
+    "3|30310|C\341\272\247m S\306\260 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|PhamNguLao's Fragment\n"
+    "3|30309|Thi\303\252n L\303\264i S\341\273\251 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|LeLoi's Fragment\n"
+    "3|30311|Qu\341\272\243n T\306\260\341\273\243ng S\306\260 - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|BuiThiXuan's Fragment\n"
+    "3|30701|M\341\272\243nh Kim Tinh|M\341\272\243nh t\306\260\341\273\233ng|Nam Quoc Son Ha Fragment\n"
+    "3|30702|M\341\272\243nh Th\341\273\247y Tinh|M\341\272\243nh t\306\260\341\273\233ng|Coc Ngam Doat Thuy Fragment\n"
+    "3|30703|M\341\272\243nh S\306\241n Tinh|M\341\272\243nh t\306\260\341\273\233ng|Binh Ngo Dai Cao Fragment\n"
+    "3|30704|M\341\272\243nh M\341\273\231c Tinh|M\341\272\243nh t\306\260\341\273\233ng|Ngu Binh U Nong Fragment\n"
+    "3|30705|M\341\272\243nh Kim Quang Ti\341\273\205n|M\341\272\243nh t\306\260\341\273\233ng|No Kim Fragment\n"
+    "3|30706|M\341\272\243nh Thanh M\341\273\231c Ti\341\273\205n|M\341\272\243nh t\306\260\341\273\233ng|No Moc Fragment\n"
+    "3|30707|M\341\272\243nh H\303\240n B\304\203ng Ti\341\273\205n|M\341\272\243nh t\306\260\341\273\233ng|No Thuy Fragment\n"
+    "3|30708|M\341\272\243nh Li\341\273\207t H\341\273\217a Ti\341\273\205n|M\341\272\243nh t\306\260\341\273\233ng|No Hoa Fragment\n"
+    "3|30709|M\341\272\243nh Ho\303\240ng Th\341\273\225 Ti\341\273\205n|M\341\272\243nh t\306\260\341\273\233ng|No Tho Fragment\n"
+    "3|30710|M\341\272\243nh H\341\273\217a Tinh|M\341\272\243nh t\306\260\341\273\233ng|Than Cong Oanh Tac Fragment\n"
+    "3|30901|Qu\341\272\267ng Tr\303\271ng Luy\341\273\207n|Qu\341\272\267ng|Reroll Pot Equip\n"
+    "3|30902|Huy\341\273\201n Thi\341\272\277t|Qu\341\272\267ng|Mystic Iron\n"
+    "3|31001|Reroll Pot Chip|Reroll|Reroll Pot Chip\n"
+    "3|1000100|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|default weapon\n"
+    "3|1010100|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|default armor\n"
+    "3|1020100|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|default helm\n"
+    "3|1030100|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|default shoes\n"
+    "3|1040100|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|default ring\n"
+    "3|1050100|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|default necklace\n"
+    "3|1000101|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 1\n"
+    "3|1000102|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 1\n"
+    "3|1000103|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 1\n"
+    "3|1000104|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 1\n"
+    "3|1000105|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 1\n"
+    "3|1000201|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 2\n"
+    "3|1000202|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 2\n"
+    "3|1000203|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 2\n"
+    "3|1000204|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 2\n"
+    "3|1000205|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 2\n"
+    "3|1000301|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 3\n"
+    "3|1000302|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 3\n"
+    "3|1000303|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 3\n"
+    "3|1000304|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 3\n"
+    "3|1000305|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 3\n"
+    "3|1000401|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 4\n"
+    "3|1000402|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 4\n"
+    "3|1000403|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 4\n"
+    "3|1000404|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 4\n"
+    "3|1000405|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 4\n"
+    "3|1000406|V\305\251 Kh\303\255 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Weapon 4\n"
+    "3|1000407|V\305\251 Kh\303\255 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Weapon 4\n"
+    "3|1000501|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 5\n"
+    "3|1000502|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 5\n"
+    "3|1000503|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 5\n"
+    "3|1000504|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 5\n"
+    "3|1000505|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 5\n"
+    "3|1000506|V\305\251 Kh\303\255 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Weapon 5\n"
+    "3|1000507|V\305\251 Kh\303\255 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Weapon 5\n"
+    "3|1000601|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 6\n"
+    "3|1000602|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 6\n"
+    "3|1000603|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 6\n"
+    "3|1000604|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 6\n"
+    "3|1000605|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 6\n"
+    "3|1000606|V\305\251 Kh\303\255 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Weapon 6\n"
+    "3|1000607|V\305\251 Kh\303\255 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Weapon 6\n"
+    "3|1000701|V\305\251 Kh\303\255 Th\306\260\341\273\235ng|Trang b\341\273\213|Weapon 7\n"
+    "3|1000702|V\305\251 Kh\303\255 T\341\273\221t|Trang b\341\273\213|Weapon 7\n"
+    "3|1000703|V\305\251 Kh\303\255 Hi\341\272\277m|Trang b\341\273\213|Weapon 7\n"
+    "3|1000704|V\305\251 Kh\303\255 S\341\273\255 Thi|Trang b\341\273\213|Weapon 7\n"
+    "3|1000705|V\305\251 Kh\303\255 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Weapon 7\n"
+    "3|1000706|V\305\251 Kh\303\255 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Weapon 7\n"
+    "3|1000707|V\305\251 Kh\303\255 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Weapon 7\n"
+    "3|1010101|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 1\n"
+    "3|1010102|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 1\n"
+    "3|1010103|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 1\n"
+    "3|1010104|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 1\n"
+    "3|1010105|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 1\n"
+    "3|1010201|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 2\n"
+    "3|1010202|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 2\n"
+    "3|1010203|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 2\n"
+    "3|1010204|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 2\n"
+    "3|1010205|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 2\n"
+    "3|1010301|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 3\n"
+    "3|1010302|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 3\n"
+    "3|1010303|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 3\n"
+    "3|1010304|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 3\n"
+    "3|1010305|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 3\n"
+    "3|1010401|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 4\n"
+    "3|1010402|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 4\n"
+    "3|1010403|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 4\n"
+    "3|1010404|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 4\n"
+    "3|1010405|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 4\n"
+    "3|1010406|Gi\303\241p T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Armor 4\n"
+    "3|1010407|Gi\303\241p Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Armor 4\n"
+    "3|1010501|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 5\n"
+    "3|1010502|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 5\n"
+    "3|1010503|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 5\n"
+    "3|1010504|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 5\n"
+    "3|1010505|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 5\n"
+    "3|1010506|Gi\303\241p T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Armor 5\n"
+    "3|1010507|Gi\303\241p Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Armor 5\n"
+    "3|1010601|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 6\n"
+    "3|1010602|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 6\n"
+    "3|1010603|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 6\n"
+    "3|1010604|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 6\n"
+    "3|1010605|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 6\n"
+    "3|1010606|Gi\303\241p T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Armor 6\n"
+    "3|1010607|Gi\303\241p Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Armor 6\n"
+    "3|1010701|Gi\303\241p Th\306\260\341\273\235ng|Trang b\341\273\213|Armor 7\n"
+    "3|1010702|Gi\303\241p T\341\273\221t|Trang b\341\273\213|Armor 7\n"
+    "3|1010703|Gi\303\241p Hi\341\272\277m|Trang b\341\273\213|Armor 7\n"
+    "3|1010704|Gi\303\241p S\341\273\255 Thi|Trang b\341\273\213|Armor 7\n"
+    "3|1010705|Gi\303\241p Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Armor 7\n"
+    "3|1010706|Gi\303\241p T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Armor 7\n"
+    "3|1010707|Gi\303\241p Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Armor 7\n"
+    "3|1020101|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 1\n"
+    "3|1020102|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 1\n"
+    "3|1020103|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 1\n"
+    "3|1020104|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 1\n"
+    "3|1020105|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 1\n"
+    "3|1020201|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 2\n"
+    "3|1020202|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 2\n"
+    "3|1020203|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 2\n"
+    "3|1020204|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 2\n"
+    "3|1020205|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 2\n"
+    "3|1020301|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 3\n"
+    "3|1020302|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 3\n"
+    "3|1020303|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 3\n"
+    "3|1020304|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 3\n"
+    "3|1020305|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 3\n"
+    "3|1020401|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 4\n"
+    "3|1020402|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 4\n"
+    "3|1020403|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 4\n"
+    "3|1020404|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 4\n"
+    "3|1020405|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 4\n"
+    "3|1020406|M\305\251 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Helm 4\n"
+    "3|1020407|M\305\251 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Helm 4\n"
+    "3|1020501|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 5\n"
+    "3|1020502|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 5\n"
+    "3|1020503|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 5\n"
+    "3|1020504|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 5\n"
+    "3|1020505|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 5\n"
+    "3|1020506|M\305\251 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Helm 5\n"
+    "3|1020507|M\305\251 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Helm 5\n"
+    "3|1020601|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 6\n"
+    "3|1020602|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 6\n"
+    "3|1020603|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 6\n"
+    "3|1020604|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 6\n"
+    "3|1020605|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 6\n"
+    "3|1020606|M\305\251 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Helm 6\n"
+    "3|1020607|M\305\251 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Helm 6\n"
+    "3|1020701|M\305\251 Th\306\260\341\273\235ng|Trang b\341\273\213|Helm 7\n"
+    "3|1020702|M\305\251 T\341\273\221t|Trang b\341\273\213|Helm 7\n"
+    "3|1020703|M\305\251 Hi\341\272\277m|Trang b\341\273\213|Helm 7\n"
+    "3|1020704|M\305\251 S\341\273\255 Thi|Trang b\341\273\213|Helm 7\n"
+    "3|1020705|M\305\251 Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Helm 7\n"
+    "3|1020706|M\305\251 T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Helm 7\n"
+    "3|1020707|M\305\251 Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Helm 7\n"
+    "3|1030101|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 1\n"
+    "3|1030102|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 1\n"
+    "3|1030103|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 1\n"
+    "3|1030104|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 1\n"
+    "3|1030105|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 1\n"
+    "3|1030201|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 2\n"
+    "3|1030202|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 2\n"
+    "3|1030203|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 2\n"
+    "3|1030204|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 2\n"
+    "3|1030205|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 2\n"
+    "3|1030301|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 3\n"
+    "3|1030302|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 3\n"
+    "3|1030303|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 3\n"
+    "3|1030304|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 3\n"
+    "3|1030305|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 3\n"
+    "3|1030401|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 4\n"
+    "3|1030402|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 4\n"
+    "3|1030403|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 4\n"
+    "3|1030404|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 4\n"
+    "3|1030405|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 4\n"
+    "3|1030406|Gi\303\240y T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Shoes 4\n"
+    "3|1030407|Gi\303\240y Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Shoes 4\n"
+    "3|1030501|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 5\n"
+    "3|1030502|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 5\n"
+    "3|1030503|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 5\n"
+    "3|1030504|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 5\n"
+    "3|1030505|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 5\n"
+    "3|1030506|Gi\303\240y T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Shoes 5\n"
+    "3|1030507|Gi\303\240y Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Shoes 5\n"
+    "3|1030601|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 6\n"
+    "3|1030602|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 6\n"
+    "3|1030603|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 6\n"
+    "3|1030604|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 6\n"
+    "3|1030605|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 6\n"
+    "3|1030606|Gi\303\240y T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Shoes 6\n"
+    "3|1030607|Gi\303\240y Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Shoes 6\n"
+    "3|1030701|Gi\303\240y Th\306\260\341\273\235ng|Trang b\341\273\213|Shoes 7\n"
+    "3|1030702|Gi\303\240y T\341\273\221t|Trang b\341\273\213|Shoes 7\n"
+    "3|1030703|Gi\303\240y Hi\341\272\277m|Trang b\341\273\213|Shoes 7\n"
+    "3|1030704|Gi\303\240y S\341\273\255 Thi|Trang b\341\273\213|Shoes 7\n"
+    "3|1030705|Gi\303\240y Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Shoes 7\n"
+    "3|1030706|Gi\303\240y T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Shoes 7\n"
+    "3|1030707|Gi\303\240y Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Shoes 7\n"
+    "3|1040101|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 1\n"
+    "3|1040102|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 1\n"
+    "3|1040103|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 1\n"
+    "3|1040104|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 1\n"
+    "3|1040105|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 1\n"
+    "3|1040201|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 2\n"
+    "3|1040202|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 2\n"
+    "3|1040203|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 2\n"
+    "3|1040204|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 2\n"
+    "3|1040205|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 2\n"
+    "3|1040301|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 3\n"
+    "3|1040302|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 3\n"
+    "3|1040303|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 3\n"
+    "3|1040304|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 3\n"
+    "3|1040305|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 3\n"
+    "3|1040401|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 4\n"
+    "3|1040402|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 4\n"
+    "3|1040403|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 4\n"
+    "3|1040404|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 4\n"
+    "3|1040405|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 4\n"
+    "3|1040406|Nh\341\272\253n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Ring 4\n"
+    "3|1040407|Nh\341\272\253n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Ring 4\n"
+    "3|1040501|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 5\n"
+    "3|1040502|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 5\n"
+    "3|1040503|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 5\n"
+    "3|1040504|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 5\n"
+    "3|1040505|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 5\n"
+    "3|1040506|Nh\341\272\253n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Ring 5\n"
+    "3|1040507|Nh\341\272\253n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Ring 5\n"
+    "3|1040601|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 6\n"
+    "3|1040602|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 6\n"
+    "3|1040603|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 6\n"
+    "3|1040604|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 6\n"
+    "3|1040605|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 6\n"
+    "3|1040606|Nh\341\272\253n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Ring 6\n"
+    "3|1040607|Nh\341\272\253n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Ring 6\n"
+    "3|1040701|Nh\341\272\253n Th\306\260\341\273\235ng|Trang b\341\273\213|Ring 7\n"
+    "3|1040702|Nh\341\272\253n T\341\273\221t|Trang b\341\273\213|Ring 7\n"
+    "3|1040703|Nh\341\272\253n Hi\341\272\277m|Trang b\341\273\213|Ring 7\n"
+    "3|1040704|Nh\341\272\253n S\341\273\255 Thi|Trang b\341\273\213|Ring 7\n"
+    "3|1040705|Nh\341\272\253n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Ring 7\n"
+    "3|1040706|Nh\341\272\253n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Ring 7\n"
+    "3|1040707|Nh\341\272\253n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Ring 7\n"
+    "3|1050101|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 1\n"
+    "3|1050102|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 1\n"
+    "3|1050103|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 1\n"
+    "3|1050104|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 1\n"
+    "3|1050105|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 1\n"
+    "3|1050201|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 2\n"
+    "3|1050202|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 2\n"
+    "3|1050203|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 2\n"
+    "3|1050204|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 2\n"
+    "3|1050205|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 2\n"
+    "3|1050301|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 3\n"
+    "3|1050302|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 3\n"
+    "3|1050303|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 3\n"
+    "3|1050304|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 3\n"
+    "3|1050305|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 3\n"
+    "3|1050401|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 4\n"
+    "3|1050402|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 4\n"
+    "3|1050403|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 4\n"
+    "3|1050404|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 4\n"
+    "3|1050405|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 4\n"
+    "3|1050406|\341\272\244n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Necklace 4\n"
+    "3|1050407|\341\272\244n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Necklace 4\n"
+    "3|1050501|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 5\n"
+    "3|1050502|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 5\n"
+    "3|1050503|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 5\n"
+    "3|1050504|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 5\n"
+    "3|1050505|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 5\n"
+    "3|1050506|\341\272\244n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Necklace 5\n"
+    "3|1050507|\341\272\244n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Necklace 5\n"
+    "3|1050601|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 6\n"
+    "3|1050602|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 6\n"
+    "3|1050603|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 6\n"
+    "3|1050604|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 6\n"
+    "3|1050605|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 6\n"
+    "3|1050606|\341\272\244n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Necklace 6\n"
+    "3|1050607|\341\272\244n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Necklace 6\n"
+    "3|1050701|\341\272\244n Th\306\260\341\273\235ng|Trang b\341\273\213|Necklace 7\n"
+    "3|1050702|\341\272\244n T\341\273\221t|Trang b\341\273\213|Necklace 7\n"
+    "3|1050703|\341\272\244n Hi\341\272\277m|Trang b\341\273\213|Necklace 7\n"
+    "3|1050704|\341\272\244n S\341\273\255 Thi|Trang b\341\273\213|Necklace 7\n"
+    "3|1050705|\341\272\244n Huy\341\273\201n Tho\341\272\241i|Trang b\341\273\213|Necklace 7\n"
+    "3|1050706|\341\272\244n T\341\273\221i Th\306\260\341\273\243ng|Trang b\341\273\213|Necklace 7\n"
+    "3|1050707|\341\272\244n Th\341\272\247n Th\303\241nh|Trang b\341\273\213|Necklace 7\n"
+    "3|110001|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110002|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110003|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110004|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110005|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110006|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110007|Linh V\341\272\255t - V\305\251 Kh\303\255|Linh v\341\272\255t|Chip Weapon\n"
+    "3|110101|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110102|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110103|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110104|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110105|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110106|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110107|Linh V\341\272\255t - Gi\303\241p|Linh v\341\272\255t|Chip Armor\n"
+    "3|110201|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110202|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110203|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110204|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110205|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110206|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110207|Linh V\341\272\255t - M\305\251|Linh v\341\272\255t|Chip Helm\n"
+    "3|110301|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110302|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110303|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110304|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110305|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110306|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110307|Linh V\341\272\255t - Gi\303\240y|Linh v\341\272\255t|Chip Shoes\n"
+    "3|110401|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110402|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110403|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110404|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110405|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110406|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110407|Linh V\341\272\255t - Nh\341\272\253n|Linh v\341\272\255t|Chip Ring\n"
+    "3|110501|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110502|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110503|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110504|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110505|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110506|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|110507|Linh V\341\272\255t - D\303\242y Chuy\341\273\201n|Linh v\341\272\255t|Chip Necklace\n"
+    "3|30403|M\341\272\243nh Tr\341\273\221ng \304\220\341\273\223ng|M\341\272\243nh linh v\341\272\255t|Bronze Drum of Command Fragment\n"
+    "3|30404|M\341\272\243nh Thu\341\272\255n Thi\303\252n Ki\341\272\277m|M\341\272\243nh linh v\341\272\255t|Sacred Crossbow Trigger Fragment\n"
+    "3|30405|M\341\272\243nh Ni\303\252u C\306\241m Th\341\272\241ch Sanh|M\341\272\243nh linh v\341\272\255t|Seal of the Realm Fragment\n"
+    "3|30406|M\341\272\243nh \303\201o Gi\303\241p S\341\272\257t Th\303\241nh Gi\303\263ng|M\341\272\243nh linh v\341\272\255t|Hundred-Battle Armour Fragment\n"
+    "3|30407|M\341\272\243nh \303\224 Long \304\220ao|M\341\272\243nh linh v\341\272\255t|Tiger Tally Fragment\n"
+    "3|30408|M\341\272\243nh C\341\273\235 S\303\241u Ch\341\273\257 V\303\240ng|M\341\272\243nh linh v\341\272\255t|Five-Phase Jade Pendant Fragment\n"
+    "3|30409|M\341\272\243nh Binh Th\306\260 Y\341\272\277u L\306\260\341\273\243c|M\341\272\243nh linh v\341\272\255t|Woodblock of the Art of War Fragment\n"
+    "3|30410|M\341\272\243nh Chu\303\264ng Quy \304\220i\341\273\201n|M\341\272\243nh linh v\341\272\255t|Bell of the Golden Buffalo Fragment\n"
+    "3|30411|M\341\272\243nh S\341\273\253ng T\303\252 R\341\272\275 N\306\260\341\273\233c|M\341\272\243nh linh v\341\272\255t|Water-Parting Rhino Horn Fragment\n"
+    "3|30412|M\341\272\243nh \304\220\303\240n Th\341\272\247n Th\341\272\241ch Sanh|M\341\272\243nh linh v\341\272\255t|Thach Sanh's Magic Lute Fragment\n"
+    "3|30312|Kim Gi\303\241p H\341\273\225 T\306\260\341\273\233ng - M\341\272\243nh C\306\260\341\273\235ng H\303\263a|M\341\272\243nh t\306\260\341\273\233ng|TranQuangDieu's Fragment\n"
+    "14|1|Avatar 1|\341\272\242nh \304\221\341\272\241i di\341\273\207n|1\n"
+    "14|2|Avatar 2|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "14|3|Avatar 3|\341\272\242nh \304\221\341\272\241i di\341\273\207n|3\n"
+    "14|4|Avatar 4|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "14|5|Avatar 5|\341\272\242nh \304\221\341\272\241i di\341\273\207n|3\n"
+    "14|6|Avatar 6|\341\272\242nh \304\221\341\272\241i di\341\273\207n|3\n"
+    "14|7|Avatar 7|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "14|9|Avatar 9|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "14|10|Avatar 10|\341\272\242nh \304\221\341\272\241i di\341\273\207n|3\n"
+    "14|11|Avatar 11|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "14|9003|Avatar 9003|\341\272\242nh \304\221\341\272\241i di\341\273\207n|5\n"
+    "14|9004|Avatar 9004|\341\272\242nh \304\221\341\272\241i di\341\273\207n|5\n"
+    "14|9005|Avatar 9005|\341\272\242nh \304\221\341\272\241i di\341\273\207n|5\n"
+    "14|9006|Avatar 9006|\341\272\242nh \304\221\341\272\241i di\341\273\207n|4\n"
+    "14|9101|Avatar 9101|\341\272\242nh \304\221\341\272\241i di\341\273\207n|5\n"
+    "14|9102|Avatar 9102|\341\272\242nh \304\221\341\272\241i di\341\273\207n|5\n"
+    "14|9103|Avatar 9103|\341\272\242nh \304\221\341\272\241i di\341\273\207n|4\n"
+    "14|9104|Avatar 9104|\341\272\242nh \304\221\341\272\241i di\341\273\207n|3\n"
+    "14|9105|Avatar 9105|\341\272\242nh \304\221\341\272\241i di\341\273\207n|4\n"
+    "14|12|Avatar 12|\341\272\242nh \304\221\341\272\241i di\341\273\207n|2\n"
+    "15|1|Khung 1|Khung h\341\273\223 s\306\241|1\n"
+    "15|103|Khung 103|Khung h\341\273\223 s\306\241|5\n"
+    "15|104|Khung 104|Khung h\341\273\223 s\306\241|5\n"
+    "15|105|Khung 105|Khung h\341\273\223 s\306\241|5\n"
+    "15|106|Khung 106|Khung h\341\273\223 s\306\241|4\n"
+    "15|201|Khung 201|Khung h\341\273\223 s\306\241|5\n"
+    "15|202|Khung 202|Khung h\341\273\223 s\306\241|5\n"
+    "15|203|Khung 203|Khung h\341\273\223 s\306\241|5\n"
+    "15|204|Khung 204|Khung h\341\273\223 s\306\241|4\n"
+    "15|301|Khung 301|Khung h\341\273\223 s\306\241|5\n"
+    "15|302|Khung 302|Khung h\341\273\223 s\306\241|5\n"
+    "16|101|Th\341\273\221ng So\303\241i Vi\341\273\205n Chinh|Danh hi\341\273\207u|5\n"
+    "16|102|Tr\341\272\245n Qu\341\273\221c T\306\260\341\273\233ng Qu\303\242n|Danh hi\341\273\207u|5\n"
+    "16|103|B\303\254nh B\341\272\257c T\306\260\341\273\233ng Qu\303\242n|Danh hi\341\273\207u|5\n"
+    "16|104|Chinh Ph\341\272\241t T\306\260\341\273\233ng Qu\303\242n|Danh hi\341\273\207u|4\n"
+    "16|111|Tr\341\272\241ng Nguy\303\252n|Danh hi\341\273\207u|5\n"
+    "16|112|B\341\272\243ng Nh\303\243n|Danh hi\341\273\207u|5\n"
+    "16|113|Th\303\241m Hoa|Danh hi\341\273\207u|5\n"
+    "16|114|Ho\303\240ng Gi\303\241p|Danh hi\341\273\207u|4\n"
+    "16|123|Duy Ng\303\243 \304\220\341\273\231c T\303\264n|Danh hi\341\273\207u|5\n"
+    "16|121|Th\341\273\221ng So\303\241i Tranh H\303\271ng|Danh hi\341\273\207u|5\n"
+    "16|122|Th\341\273\221ng So\303\241i M\303\271a|Danh hi\341\273\207u|5\n";
+
 typedef struct {
     int id;
     char* name;
@@ -1665,7 +2248,7 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"currency_all" title:@"Edit tất cả tiền tệ" detail:@"Nhập số cho từng loại trong 1 bảng"]];
     [self addSection:@"TIỀN TỆ" rows:rows];
     rows = [NSMutableArray array];
-    [rows addObject:[self row:@"item" title:@"Mua Item (1 Bạc)" detail:@"Mua item giá 1 Bạc (mảnh, bản vẽ, nguyên liệu, quặng)"]];
+    [rows addObject:[self row:@"item" title:@"Mua Item (1 Vàng)" detail:@"Mua item giá 1 Vàng (mảnh, bản vẽ, nguyên liệu, quặng)"]];
     [rows addObject:[self row:@"item_id" title:@"Nhập ID thủ công" detail:@"Nhập ID + số lượng"]];
     [self addSection:@"VẬT PHẨM" rows:rows];
     rows = [NSMutableArray array];
@@ -1957,10 +2540,10 @@ static NSArray* catalog_lines(NSString* blob) {
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail {
     const NQSHItemRow* row = catalog_item(itemId);
     BOOL editable = row && (row->pt == 0 || row->pt == 11);
-    [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Mua (1 Bạc)" onApply:^(NSString* text) {
+    [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Mua (1 Vàng)" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         BOOL ok = add_item(itemId, cnt);
-        [self toast:[NSString stringWithFormat:@"%@ %@ x%d (giá 1 Bạc)", ok ? @"Đã mua" : @"LỖI mua", name, cnt]];
+        [self toast:[NSString stringWithFormat:@"%@ %@ x%d (giá 1 Vàng)", ok ? @"Đã mua" : @"LỖI mua", name, cnt]];
         if (!ok) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
         (void)editable;
     }];
@@ -1976,7 +2559,7 @@ static NSArray* catalog_lines(NSString* blob) {
         if (iid <= 0) return;
         BOOL ok2 = add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
-        [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@) giá 1 Bạc", ok2 ? @"Đã mua" : @"LỖI mua", iid, cnt, nm ?: @"?"]];
+        [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@) giá 1 Vàng", ok2 ? @"Đã mua" : @"LỖI mua", iid, cnt, nm ?: @"?"]];
         if (!ok2) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
     }]];
     [self presentViewController:ac animated:YES completion:nil];
