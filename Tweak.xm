@@ -567,6 +567,21 @@ static BOOL add_item_to_patrol(int itemId, int count) {
 
 static Il2CppClass* find_dropdata_class(void) {
     ensure_images();
+    // Fast path: metadata usage slot for DropModel.DropData (off_6EA6548) holds Il2CppClass* once game initialized it.
+    if (gUnityBase) {
+        void** slot = (void**)(gUnityBase + 0x6EA6548);
+        Il2CppClass* g = (Il2CppClass*)(*slot);
+        if (g) {
+            const char* gn = il2cpp_class_get_name ? il2cpp_class_get_name(g) : NULL;
+            if (gn && (strstr(gn, "DropData") || il2cpp_class_get_field_from_name(g, "type"))) {
+                LOG(@"find_dropdata_class global slot: %p name=%s", g, gn);
+                return g;
+            }
+            LOG(@"find_dropdata_class global slot invalid ptr=%p", g);
+        } else {
+            LOG(@"find_dropdata_class global slot null");
+        }
+    }
     if (!gAssemblyImage) return NULL;
     Il2CppClass* c = il2cpp_class_from_name(gAssemblyImage, "TableTool", "DropModel.DropData");
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropModel.DropData");
@@ -575,16 +590,23 @@ static Il2CppClass* find_dropdata_class(void) {
     if (!c) c = il2cpp_class_from_name(gAssemblyImage, "", "DropData");
     if (!c && il2cpp_image_get_class_count && il2cpp_image_get_class) {
         size_t cnt = il2cpp_image_get_class_count(gAssemblyImage);
-        LOG(@"find_dropdata_class: scanning %zu classes", cnt);
-        for (size_t i = 0; i < cnt && !c; i++) {
+        ERRLOG(@"find_dropdata_class: scanning %zu classes", cnt);
+        for (size_t i = 0; i < cnt; i++) {
             Il2CppClass* k = il2cpp_image_get_class(gAssemblyImage, i);
             if (!k) continue;
             const char* kn = il2cpp_class_get_name ? il2cpp_class_get_name(k) : NULL;
             const char* ns = il2cpp_class_get_namespace ? il2cpp_class_get_namespace(k) : "";
             if (!kn) continue;
-            if (strcmp(kn, "DropData") == 0 || strstr(kn, "DropData")) {
-                LOG(@"find_dropdata_class candidate: ns='%s' name='%s'", ns ? ns : "", kn);
-                if (strstr(kn, "DropModel.DropData") || strcmp(kn, "DropData") == 0) { c = k; break; }
+            if (strstr(kn, "DropData")) {
+                BOOL hasType = il2cpp_class_get_field_from_name(k, "type") != NULL;
+                BOOL hasId = il2cpp_class_get_field_from_name(k, "id") != NULL;
+                BOOL hasCount = il2cpp_class_get_field_from_name(k, "count") != NULL;
+                ERRLOG(@"find_dropdata_class candidate: ns='%s' name='%s' fields(t/i/c)=%d/%d/%d", ns ? ns : "", kn, hasType, hasId, hasCount);
+                if (hasType && hasId && hasCount) {
+                    // verify this is DropModel nested (ns TableTool preferred)
+                    if ((ns && strcmp(ns, "TableTool") == 0) || strstr(kn, "DropModel.DropData") || !c) c = k;
+                    if ((ns && strcmp(ns, "TableTool") == 0) || strstr(kn, "DropModel.DropData")) break;
+                }
             }
         }
     }
@@ -607,7 +629,7 @@ static Il2CppClass* find_dropdata_class(void) {
             if (!c) c = il2cpp_class_from_name(img, "", "DropData");
         }
     }
-    LOG(@"find_dropdata_class: %p", c);
+    ERRLOG(@"find_dropdata_class: %p", c);
     return c;
 }
 
@@ -617,6 +639,7 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
     if (!il2cpp_object_new) { ERRLOG(@"il2cpp_object_new missing"); return NULL; }
     Il2CppObject* obj = il2cpp_object_new(dd);
     if (!obj) { ERRLOG(@"DropData alloc failed"); return NULL; }
+    if (il2cpp_class_get_name) ERRLOG(@"create_dropdata class=%s ns=%s", il2cpp_class_get_name(dd), il2cpp_class_get_namespace ? il2cpp_class_get_namespace(dd) : "?");
     // Call parameterless ctor (also initializes runtime fields)
     Il2CppMethod* ctor = il2cpp_class_get_method_from_name(dd, ".ctor", 0);
     if (ctor) { Il2CppObject* ex = NULL; il2cpp_runtime_invoke(ctor, obj, NULL, &ex); }
@@ -624,9 +647,19 @@ static Il2CppObject* create_dropdata(int itemId, int count) {
     Il2CppField* ft = il2cpp_class_get_field_from_name(dd, "type");
     Il2CppField* fi = il2cpp_class_get_field_from_name(dd, "id");
     Il2CppField* fc = il2cpp_class_get_field_from_name(dd, "count");
-    if (ft) il2cpp_field_set_value(obj, ft, &type); else ERRLOG(@"DropData.type field not found");
-    if (fi) il2cpp_field_set_value(obj, fi, &id); else ERRLOG(@"DropData.id field not found");
-    if (fc) il2cpp_field_set_value(obj, fc, &cnt); else ERRLOG(@"DropData.count field not found");
+    ERRLOG(@"DropData fields: type=%p id=%p count=%p", ft, fi, fc);
+    if (ft && fi && fc) {
+        il2cpp_field_set_value(obj, ft, &type);
+        il2cpp_field_set_value(obj, fi, &id);
+        il2cpp_field_set_value(obj, fc, &cnt);
+    } else {
+        // Known IL2CPP layout from dump.cs: PropType type @0x10, int id @0x14, int count @0x18.
+        uint8_t* raw = (uint8_t*)obj;
+        memcpy(raw + 0x10, &type, 4);
+        memcpy(raw + 0x14, &id, 4);
+        memcpy(raw + 0x18, &cnt, 4);
+        ERRLOG(@"DropData fields via raw offsets (0x10/0x14/0x18)");
+    }
     LOG(@"create_dropdata type=%d id=%d count=%d", type, id, cnt);
     return obj;
 }
