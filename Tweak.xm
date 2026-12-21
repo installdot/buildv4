@@ -532,13 +532,35 @@ static Il2CppMethod* find_method_by_paramtype(Il2CppClass* klass, const char* na
 
 // Add item/equip/gem DIRECTLY to player inventory.
 // Official game flow: LocalSave.AddProp(DropModel.DropData item) -> creates EquipOne and calls EquipData.AddEquipInternal(one, source=0).
+// Buy item like the shop: price = 1 gold (Bạc) for the whole quantity being added.
 static BOOL add_item_direct(int itemId, int count) {
     if (itemId <= 0) return NO;
     ensure_game_classes();
     Il2CppObject* save = getsave();
     if (!save || !gLocalSaveClass) { ERRLOG(@"add_item_direct: save null"); return NO; }
     int cnt = count > 0 ? count : 1;
-    ERRLOG(@"add_item_direct start item=%d count=%d save=%p", itemId, cnt, save);
+    // === Buy workflow: check balance -> Modify_Gold(eSpend) -> grant via AddProp ===
+    int64_t goldBefore = get_currency(save, @"GetGold", YES);
+    if (goldBefore < 1) { ERRLOG(@"add_item_direct: not enough gold (have %lld) price=1", goldBefore); nqsh_copy_debug_to_clipboard(@"not enough gold"); return NO; }
+    // LocalSave.Modify_Gold(long gold, ModifyCurrencyType eSpend=0, bool updateui=true, ResourceItem context=0, ResourceItemType item_type=0)
+    {
+        Il2CppMethod* mg = find_method_by_paramtype(gLocalSaveClass, "Modify_Gold", 5, "Int64", NULL);
+        if (!mg) mg = il2cpp_class_get_method_from_name(gLocalSaveClass, "Modify_Gold", 5);
+        if (mg) {
+            int64_t delta = -1;
+            int32_t spend = 0; // ModifyCurrencyType.eSpend
+            uint8_t updateui = 1;
+            int32_t ctx = 0, itype = 0;
+            void* ma[5] = { &delta, &spend, &updateui, &ctx, &itype };
+            Il2CppObject* mexc = NULL;
+            il2cpp_runtime_invoke(mg, save, ma, &mexc);
+            ERRLOG(@"buy: Modify_Gold(-1) eSpend exc=%p", mexc);
+        } else {
+            ERRLOG(@"buy: Modify_Gold not found, fallback set_currency_abs");
+            set_currency_abs(save, CK_GOLD_LONG, goldBefore - 1, @"Bạc");
+        }
+    }
+    ERRLOG(@"buy item=%d qty=%d price=1 gold (gold %lld -> %lld)", itemId, cnt, goldBefore, goldBefore - 1);
     BOOL anyOk = NO;
     for (int i = 0; i < cnt; i++) {
         Il2CppObject* drop = create_dropdata(itemId, 1);
@@ -550,6 +572,23 @@ static BOOL add_item_direct(int itemId, int count) {
         il2cpp_runtime_invoke(addProp, save, a2, &exc);
         if (exc) { ERRLOG(@"add_item_direct: AddProp exception exc=%p at %d", exc, i); break; }
         anyOk = YES;
+    }
+    if (!anyOk) {
+        // refund 1 gold on failure (Modify_Gold +1 eEarn)
+        {
+            Il2CppMethod* mg = find_method_by_paramtype(gLocalSaveClass, "Modify_Gold", 5, "Int64", NULL);
+            if (!mg) mg = il2cpp_class_get_method_from_name(gLocalSaveClass, "Modify_Gold", 5);
+            if (mg) {
+                int64_t delta = 1; int32_t earn = 1; uint8_t updateui = 1; int32_t ctx = 0, itype = 0;
+                void* ma[5] = { &delta, &earn, &updateui, &ctx, &itype };
+                Il2CppObject* mexc = NULL;
+                il2cpp_runtime_invoke(mg, save, ma, &mexc);
+            } else {
+                int64_t g2 = get_currency(save, @"GetGold", YES);
+                set_currency_abs(save, CK_GOLD_LONG, g2 + 1, @"Bạc");
+            }
+        }
+        ERRLOG(@"add_item_direct failed -> refunded 1 gold");
     }
     LOG(@"add_item_direct(%d,%d) -> %d", itemId, cnt, anyOk ? 1 : 0);
     return anyOk;
@@ -1626,7 +1665,7 @@ static NSArray* catalog_lines(NSString* blob) {
     [rows addObject:[self row:@"currency_all" title:@"Edit tất cả tiền tệ" detail:@"Nhập số cho từng loại trong 1 bảng"]];
     [self addSection:@"TIỀN TỆ" rows:rows];
     rows = [NSMutableArray array];
-    [rows addObject:[self row:@"item" title:@"Thêm Item / Equip / Linh Vật" detail:@"Tìm kiếm trong 346 mục (tên, ID, rarity)"]];
+    [rows addObject:[self row:@"item" title:@"Mua Item (1 Bạc)" detail:@"Mua item giá 1 Bạc (mảnh, bản vẽ, nguyên liệu, quặng)"]];
     [rows addObject:[self row:@"item_id" title:@"Nhập ID thủ công" detail:@"Nhập ID + số lượng"]];
     [self addSection:@"VẬT PHẨM" rows:rows];
     rows = [NSMutableArray array];
@@ -1880,13 +1919,8 @@ static NSArray* catalog_lines(NSString* blob) {
 #pragma mark - Items
 
 - (void)chooseItem {
-    NSArray* tabs = @[@"ITEM", @"EQUIP", @"LINH VẬT"];
-    NSArray* subs = @[@"Mảnh, bản vẽ, nguyên liệu, quặng", @"Trang bị: vũ khí, giáp, mũ, giày, nhẫn, ấn", @"Linh vật (gem/chip)"];
-    [NQSHChooser showInView:self.view title:@"THÊM VẬT PHẨM" items:tabs subtitles:subs searchable:NO onPick:^(NSInteger idx) {
-        if (idx == 0) [self chooseItemTab:2];
-        else if (idx == 1) [self chooseItemTab:0];
-        else [self chooseItemTab:1];
-    }];
+    // Only ITEM tab now (no equip/gem tabs)
+    [self chooseItemTab:2];
 }
 - (void)chooseItemTab:(NSInteger)tab {
     load_catalog_blobs();
@@ -1923,15 +1957,12 @@ static NSArray* catalog_lines(NSString* blob) {
 - (void)showItemInputSheet:(int)itemId name:(NSString*)name detail:(NSString*)detail {
     const NQSHItemRow* row = catalog_item(itemId);
     BOOL editable = row && (row->pt == 0 || row->pt == 11);
-    [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Thêm vào kho" onApply:^(NSString* text) {
+    [self showNumberSheet:name subtitle:detail initial:@"1" applyTitle:@"Mua (1 Bạc)" onApply:^(NSString* text) {
         int cnt = [text intValue]; if (cnt <= 0) cnt = 1;
         BOOL ok = add_item(itemId, cnt);
-        [self toast:[NSString stringWithFormat:@"%@ %@ x%d", ok ? @"Đã thêm" : @"LỖI thêm", name, cnt]];
+        [self toast:[NSString stringWithFormat:@"%@ %@ x%d (giá 1 Bạc)", ok ? @"Đã mua" : @"LỖI mua", name, cnt]];
         if (!ok) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
-        if (ok && editable) {
-            NSString* kind = (row->pt == 11) ? @"Linh Vật" : @"Equip";
-            [self showStatsSheetWithItemId:itemId name:name subtitle:kind numLines:0 isGem:(row->pt == 11)];
-        }
+        (void)editable;
     }];
 }
 - (void)promptManualItem {
@@ -1945,13 +1976,10 @@ static NSArray* catalog_lines(NSString* blob) {
         if (iid <= 0) return;
         BOOL ok2 = add_item(iid, cnt);
         NSString* nm = runtime_item_name(iid);
-        [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@)", ok2 ? @"Đã thêm" : @"LỖI thêm", iid, cnt, nm ?: @"?"]];
+        [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@) giá 1 Bạc", ok2 ? @"Đã mua" : @"LỖI mua", iid, cnt, nm ?: @"?"]];
         if (!ok2) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
         const NQSHItemRow* row2 = catalog_item(iid);
-        if (ok2 && row2 && (row2->pt == 0 || row2->pt == 11)) {
-            NSString* kind2 = (row2->pt == 11) ? @"Linh Vật" : @"Equip";
-            [self showStatsSheetWithItemId:iid name:nm ?: [NSString stringWithFormat:@"%d", iid] subtitle:kind2 numLines:0 isGem:(row2->pt == 11)];
-        }
+        (void)ok2;
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
