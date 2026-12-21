@@ -565,6 +565,13 @@ static Il2CppObject* get_special_pack_record(int recId) {
 
 static BOOL patch_shop_config(int rewardType, int rewardId, int count) {
     if (rewardId <= 0) return NO;
+    // TDShopSpecialPackItem.UpdateView renders RewardString through DropModel + PropOneEquip.
+    // Only currency (1) and ConfigEquipStat (3) drops are safe here; other PropTypes (avatar/frame/title/card/hero)
+    // make the daily special-pack page throw a NullReference while building the item view.
+    if (rewardType != 1 && rewardType != 3) {
+        ERRLOG(@"patch_shop_config: unsupported rewardType=%d (only 1=currency, 3=item/equip/gem)", rewardType);
+        return NO;
+    }
     ensure_game_classes();
     int cnt = count > 0 ? count : 1;
     Il2CppObject* rec = get_special_pack_record(1);
@@ -2399,8 +2406,10 @@ static NSArray* catalog_lines(NSString* blob) {
 #pragma mark - Items
 
 - (void)chooseShopConfig {
-    NSArray* cats = @[@"Tất cả", @"Tiền tệ", @"Trang bị", @"Linh vật", @"Mảnh", @"Bản vẽ", @"Nguyên liệu", @"Ảnh đại diện", @"Khung hồ sơ", @"Danh hiệu"];
-    NSArray* subs = @[@"Toàn bộ 547 ID", @"159 loại tiền (RewardType 1)", @"264 trang bị (RewardType 3)", @"42 linh vật/gem (RewardType 3)", @"Mảnh tướng + mảnh linh vật (RewardType 3)", @"6 bản vẽ (RewardType 3)", @"Tinh hoa, quặng, reroll (RewardType 3)", @"20 avatar (RewardType 14)", @"11 khung (RewardType 15)", @"11 danh hiệu (RewardType 16)"];
+    // Only Currency (1) & ConfigEquipStat (3) are valid in ConfigTDShopSpecialPack: TDShopSpecialPackItem.UpdateView
+    // renders the reward via PropOneEquip and throws if RewardString uses avatar/frame/title/card props.
+    NSArray* cats = @[@"Tất cả", @"Tiền tệ", @"Trang bị", @"Linh vật", @"Mảnh", @"Bản vẽ", @"Nguyên liệu"];
+    NSArray* subs = @[@"478 ID hỗ trợ (tiền + item)", @"159 loại tiền (RewardType 1)", @"264 trang bị (RewardType 3)", @"42 linh vật/gem (RewardType 3)", @"Mảnh tướng + mảnh linh vật (RewardType 3)", @"6 bản vẽ (RewardType 3)", @"Tinh hoa, quặng, reroll (RewardType 3)"];
     [NQSHChooser showInView:self.view title:@"CHỌN LOẠI REWARD" items:cats subtitles:subs searchable:NO onPick:^(NSInteger idx) {
         [self chooseShopConfigCategory:idx];
     }];
@@ -2415,17 +2424,14 @@ static NSArray* catalog_lines(NSString* blob) {
         BOOL ok = NO;
         NSString* c = [NSString stringWithUTF8String:r->cat ?: ""];
         switch (cat) {
-            case 0: ok = YES; break;
+            case 0: ok = (r->rtype == 1 || r->rtype == 3); break;
             case 1: ok = (r->rtype == 1); break;
             case 2: ok = (r->rtype == 3 && [c isEqualToString:@"Trang bị"]); break;
             case 3: ok = (r->rtype == 3 && [c isEqualToString:@"Linh vật"]); break;
             case 4: ok = (r->rtype == 3 && [c hasPrefix:@"Mảnh"]); break;
             case 5: ok = (r->rtype == 3 && [c isEqualToString:@"Bản vẽ"]); break;
             case 6: ok = (r->rtype == 3 && ([c isEqualToString:@"Tinh hoa"] || [c isEqualToString:@"Quặng"] || [c isEqualToString:@"Reroll"])); break;
-            case 7: ok = (r->rtype == 14); break;
-            case 8: ok = (r->rtype == 15); break;
-            case 9: ok = (r->rtype == 16); break;
-            default: ok = YES;
+            default: ok = (r->rtype == 1 || r->rtype == 3);
         }
         if (!ok) continue;
         [rows addObject:[NSValue valueWithPointer:r]];
