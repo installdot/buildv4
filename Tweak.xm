@@ -1978,8 +1978,6 @@ static NSArray* catalog_lines(NSString* blob) {
         NSString* nm = runtime_item_name(iid);
         [self toast:[NSString stringWithFormat:@"%@ %d x%d (%@) giá 1 Bạc", ok2 ? @"Đã mua" : @"LỖI mua", iid, cnt, nm ?: @"?"]];
         if (!ok2) nqsh_copy_debug_to_clipboard(@"add_item FAILED");
-        const NQSHItemRow* row2 = catalog_item(iid);
-        (void)ok2;
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
