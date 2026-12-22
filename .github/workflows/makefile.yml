@@ -2,77 +2,191 @@ name: Build iOS Tweak
 
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build configuration"
+        type: choice
+        options:
+          - release
+          - debug
+        default: release
+      scheme:
+        description: "Jailbreak package scheme"
+        type: choice
+        options:
+          - rootful
+          - rootless
+        default: rootful
+      tweak_dir:
+        description: "Directory containing the Makefile (auto-detected if empty)"
+        type: string
+        required: false
+        default: ""
+      target:
+        description: "Optional Theos TARGET override (e.g. iphone:clang:latest:14.0)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 15
+
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      THEOS: ${{ runner.temp }}/theos
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up dependencies
+      - name: Resolve latest Theos commit
+        id: theos_rev
         run: |
-          git clone --recursive https://github.com/theos/theos.git
-          export THEOS=$(pwd)/theos
-          export PATH=$THEOS/bin:$PATH
-          echo "Theos installation complete."
+          SHA=$(git ls-remote https://github.com/theos/theos.git HEAD | awk '{print $1}')
+          test -n "$SHA"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Install Homebrew
+      - name: Cache Theos
+        id: cache_theos
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.THEOS }}
+          key: theos-${{ runner.os }}-${{ steps.theos_rev.outputs.sha }}
+
+      - name: Install Theos
+        if: steps.cache_theos.outputs.cache-hit != 'true'
         run: |
-          /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-          echo "export PATH=/usr/local/bin:$PATH" >> ~/.bash_profile
-          source ~/.bash_profile
+          git clone --recursive --depth 1 --shallow-submodules \
+            https://github.com/theos/theos.git "$THEOS"
 
-      - name: Install ldid
+      - name: Add Theos to PATH
+        run: echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
         run: |
-          brew install ldid
+          # Homebrew is pre-installed on GitHub-hosted macOS runners
+          command -v ldid >/dev/null 2>&1 || brew install ldid
 
-      - name: Set up environment variables
+      - name: Locate tweak Makefile
+        id: locate
+        env:
+          INPUT_TWEAK_DIR: ${{ inputs.tweak_dir }}
         run: |
-          echo "TARGET=iphone:clang:latest:7.0" >> $GITHUB_ENV  # Adjust this if targeting a different iOS version
-          echo "THEOS=$PWD/theos" >> $GITHUB_ENV
-          echo "PATH=$THEOS/bin:$PATH" >> $GITHUB_ENV
+          set -euo pipefail
 
-      - name: Find Tweak.xm file
-        id: find_tweak_xm
-        run: |
-          TWEAK_xm_PATH=$(find . -name 'Tweak.xm' -print -quit)
+          if [ -n "$INPUT_TWEAK_DIR" ]; then
+            if [ ! -f "$INPUT_TWEAK_DIR/Makefile" ]; then
+              echo "::error::No Makefile found in '$INPUT_TWEAK_DIR'."
+              exit 1
+            fi
+            BUILD_DIR="$INPUT_TWEAK_DIR"
+          else
+            # Prefer the shallowest Makefile referencing tweak.mk
+            MAKEFILE_PATH=$(
+              find . -not -path "./.git/*" -type f -name "Makefile" \
+                -exec grep -l "tweak\.mk" {} + 2>/dev/null \
+                | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d" " -f2- || true
+            )
 
-          if [ -z "$TWEAK_xm_PATH" ]; then
-            echo "Tweak.xm not found!"
-            exit 1
+            if [ -n "$MAKEFILE_PATH" ]; then
+              BUILD_DIR=$(dirname "$MAKEFILE_PATH")
+            else
+              # Fallback: find Tweak.x/Tweak.xm and walk upward to its Makefile
+              TWEAK_FILE=$(find . -not -path "./.git/*" -type f \( -name "Tweak.xm" -o -name "Tweak.x" \) -print -quit)
+              if [ -z "$TWEAK_FILE" ]; then
+                echo "::error::Could not locate a tweak Makefile or Tweak.x/Tweak.xm file."
+                exit 1
+              fi
+
+              DIR=$(dirname "$TWEAK_FILE")
+              while [ ! -f "$DIR/Makefile" ] && [ "$DIR" != "." ] && [ "$DIR" != "/" ]; do
+                DIR=$(dirname "$DIR")
+              done
+
+              if [ ! -f "$DIR/Makefile" ]; then
+                echo "::error::Found '$TWEAK_FILE', but no Makefile in its parent directories."
+                exit 1
+              fi
+              BUILD_DIR="$DIR"
+            fi
           fi
 
-          echo "Tweak.xm found at $TWEAK_xm_PATH"
-          echo "tweak_xm=$TWEAK_xm_PATH" >> $GITHUB_ENV
+          echo "Using tweak directory: $BUILD_DIR"
+          echo "build_dir=${BUILD_DIR}" >> "$GITHUB_OUTPUT"
 
-      - name: Build the Tweak
+      - name: Build tweak
+        env:
+          BUILD_DIR: ${{ steps.locate.outputs.build_dir }}
+          BUILD_MODE: ${{ inputs.build_mode }}
+          PACKAGE_SCHEME: ${{ inputs.scheme }}
+          TARGET_OVERRIDE: ${{ inputs.target }}
         run: |
-          TWEAK_xm_PATH="${{ env.tweak_xm }}"
-          MAKEFILE_DIR=$(dirname "$TWEAK_xm_PATH")
-          cd "$MAKEFILE_DIR"
+          set -euo pipefail
+          cd "$BUILD_DIR"
 
-          echo "Building tweak with Tweak.xm in directory: $MAKEFILE_DIR"
+          MAKE_ARGS=()
+          if [ "$BUILD_MODE" = "release" ]; then
+            MAKE_ARGS+=("FINALPACKAGE=1")
+          fi
+          if [ "$PACKAGE_SCHEME" = "rootless" ]; then
+            MAKE_ARGS+=("THEOS_PACKAGE_SCHEME=rootless")
+          fi
+          if [ -n "$TARGET_OVERRIDE" ]; then
+            MAKE_ARGS+=("TARGET=$TARGET_OVERRIDE")
+          fi
+
+          echo "Building in '$BUILD_DIR' with: make ${MAKE_ARGS[*]:-}"
           make clean
-          make
+          # ${arr[@]+"${arr[@]}"} guards against unbound variable errors on macOS bash 3.2
+          make ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"}
 
-      - name: Find and Upload the generated .dylib
-        id: find_dylib
+      - name: Collect generated .dylib
+        id: collect
+        env:
+          BUILD_DIR: ${{ steps.locate.outputs.build_dir }}
+          BUILD_MODE: ${{ inputs.build_mode }}
         run: |
-          # Search for the generated .dylib file anywhere in the workspace
-          DYLIB_PATH=$(find . -type f -name "*.dylib" -print -quit)
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/tweak-dylibs"
+          mkdir -p "$OUT_DIR"
 
-          if [ -z "$DYLIB_PATH" ]; then
-            echo "No .dylib file found!"
+          # Limit to -maxdepth 1 so single-arch slices (arm64/arm64e) are skipped
+          if [ "$BUILD_MODE" = "release" ]; then
+            SEARCH_DIRS=("$BUILD_DIR/.theos/obj")
+          else
+            SEARCH_DIRS=("$BUILD_DIR/.theos/obj/debug" "$BUILD_DIR/.theos/obj")
+          fi
+
+          FOUND=0
+          for DIR in "${SEARCH_DIRS[@]}"; do
+            if [ -d "$DIR" ]; then
+              while IFS= read -r -d '' DYLIB; do
+                echo "Found dylib: $DYLIB"
+                cp "$DYLIB" "$OUT_DIR/"
+                FOUND=1
+              done < <(find "$DIR" -maxdepth 1 -type f -name "*.dylib" -print0)
+              if [ "$FOUND" -eq 1 ]; then
+                break
+              fi
+            fi
+          done
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "::error::No compiled .dylib found in .theos/obj."
             exit 1
           fi
 
-          echo "Found .dylib at: $DYLIB_PATH"
-          echo "dylib_path=$DYLIB_PATH" >> $GITHUB_ENV
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload the generated .dylib
+      - name: Upload .dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Tweak-dylib
-          path: "${{ env.dylib_path }}"
+          name: Tweak-dylib-${{ inputs.scheme }}-${{ inputs.build_mode }}
+          path: ${{ steps.collect.outputs.out_dir }}/*.dylib
+          if-no-files-found: error
