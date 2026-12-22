@@ -273,6 +273,8 @@ static void InitIl2cpp() {
     g.type_get_object = (Il2CppObject *(*)(Il2CppType *))Sym("il2cpp_type_get_object");
     g.free = (void (*)(void *))Sym("il2cpp_free");
     g_domain = g.domain_get ? g.domain_get() : NULL;
+    Log(@"symbols: domain_get=%p get_assemblies=%p class_from_name=%p img_name=%p domain=%p",
+        g.domain_get, g.domain_get_assemblies, g.class_from_name, g.image_get_name, g_domain);
 }
 
 static void Patch(const char *ns, const char *cls, const char *meth, int argc,
@@ -288,11 +290,29 @@ static void Patch(const char *ns, const char *cls, const char *meth, int argc,
 
 static void InstallAll() {
     InitIl2cpp();
-    if (!g_domain) { Log(@"il2cpp domain not available yet"); return; }
+    if (!g.domain_get)      { Log(@"il2cpp_domain_get missing"); return; }
+    if (!g.domain_get_assemblies) { Log(@"il2cpp_domain_get_assemblies missing"); return; }
+    g_domain = g.domain_get();
+    if (!g_domain) { Log(@"il2cpp domain not initialized yet"); return; }
     g.thread_attach(g_domain);
-    Il2CppAssembly *as = g.domain_assembly_open(g_domain, "Assembly-CSharp.dll");
-    g_imgCSharp = as ? g.assembly_get_image(as) : NULL;
-    if (!g_imgCSharp) { Log(@"Assembly-CSharp image not found"); return; }
+
+    size_t count = 0;
+    const Il2CppAssembly **asms = g.domain_get_assemblies(g_domain, &count);
+    Log(@"domain ok, assemblies=%zu", count);
+    Il2CppImage *target = NULL;
+    for (size_t i = 0; i < count && asms; i++) {
+        Il2CppImage *img = g.assembly_get_image((Il2CppAssembly *)asms[i]);
+        if (!img) continue;
+        const char *nm = g.image_get_name(img);
+        Log(@"  asm[%zu] = %s", i, nm ?: "?");
+        if (nm && strcmp(nm, "Assembly-CSharp.dll") == 0) target = img;
+    }
+    g_imgCSharp = target;
+    if (!g_imgCSharp) { Log(@"Assembly-CSharp image not found in domain"); return; }
+
+    // Confirm the classes really live in this image before hooking.
+    Il2CppClass *k = FindClass(g_imgCSharp, "ChillyRoom.RPC", "HttpRPCTransport");
+    Log(@"probe HttpRPCTransport = %p", k);
     Patch("ChillyRoom.RPC", "HttpRPCTransport", "Call", 3, (void *)Hook_Call_str, (void **)&orig_Call_str);
     Patch("ChillyRoom.RPC", "ByteBuffer", "ReadString", 0, (void *)Hook_ReadString, (void **)&orig_ReadString);
     Patch("", "GameConfigParse", "Decrypt", 1, (void *)Hook_Decrypt, (void **)&orig_Decrypt);
