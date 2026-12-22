@@ -105,7 +105,7 @@ static NSString *ToNSString(Il2CppString *s) {
     return [[NSString alloc] initWithCharacters:(const unichar *)chars length:(NSUInteger)len];
 }
 
-static Il2CppClass *Class(Il2CppImage *img, const char *ns, const char *name) {
+static Il2CppClass *FindClass(Il2CppImage *img, const char *ns, const char *name) {
     return img ? g.class_from_name(img, ns, name) : NULL;
 }
 
@@ -284,7 +284,7 @@ static void InitIl2cpp() {
 
 static void Patch(const char *ns, const char *cls, const char *meth, int argc,
                   void *hook, void **orig) {
-    Il2CppClass *k = Class(g_imgCSharp, ns, cls);
+    Il2CppClass *k = FindClass(g_imgCSharp, ns, cls);
     if (!k) { Log(@"class %s.%s not found", ns, cls); return; }
     Il2CppMethodInfo *m = g.class_get_method_from_name(k, meth, argc);
     if (!m) { Log(@"method %s::%s/%d not found", cls, meth, argc); return; }
