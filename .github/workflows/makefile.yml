@@ -2,103 +2,77 @@ name: Build iOS Tweak
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'tweak/**'
-      - '.github/workflows/build.yml'
-  pull_request:
 
 jobs:
   build:
     runs-on: macos-latest
 
-    env:
-      THEOS: ${{ github.workspace }}/theos
-      # The app requires iOS 14+; 7.0 makes Theos warn and produces arm64e-incompatible output.
-      TARGET: iphone:clang:latest:14.0
-
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache Theos
-        id: theos-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.THEOS }}
-          key: theos-${{ runner.os }}-${{ runner.arch }}-v1
-
-      - name: Install Theos
-        if: steps.theos-cache.outputs.cache-hit != 'true'
+      - name: Set up dependencies
         run: |
-          set -euo pipefail
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          git clone --recursive https://github.com/theos/theos.git
+          export THEOS=$(pwd)/theos
+          export PATH=$THEOS/bin:$PATH
+          echo "Theos installation complete."
 
-      - name: Configure environment
+      - name: Install Homebrew
         run: |
-          set -euo pipefail
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
-          test -x "$THEOS/bin/nic.pl"
+          /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+          echo "export PATH=/usr/local/bin:$PATH" >> ~/.bash_profile
+          source ~/.bash_profile
 
       - name: Install ldid
         run: |
-          set -euo pipefail
-          command -v ldid >/dev/null || brew install ldid
+          brew install ldid
 
-      - name: Vendor Substrate headers
+      - name: Set up environment variables
         run: |
-          set -euo pipefail
-          SRC="tweak/vendor/substrate"
-          if [ ! -f "$SRC/substrate.h" ] || [ ! -f "$SRC/libsubstrate.tbd" ]; then
-            echo "::error::Missing $SRC/substrate.h or $SRC/libsubstrate.tbd. Commit both (see tweak/vendor/README.md)."
+          echo "TARGET=iphone:clang:latest:7.0" >> $GITHUB_ENV  # Adjust this if targeting a different iOS version
+          echo "THEOS=$PWD/theos" >> $GITHUB_ENV
+          echo "PATH=$THEOS/bin:$PATH" >> $GITHUB_ENV
+
+      - name: Find Tweak.xm file
+        id: find_tweak_xm
+        run: |
+          TWEAK_xm_PATH=$(find . -name 'Tweak.xm' -print -quit)
+
+          if [ -z "$TWEAK_xm_PATH" ]; then
+            echo "Tweak.xm not found!"
             exit 1
           fi
-          mkdir -p "$THEOS/include" "$THEOS/lib"
-          cp "$SRC/substrate.h" "$THEOS/include/substrate.h"
-          cp "$SRC/libsubstrate.tbd" "$THEOS/lib/libsubstrate.tbd"
 
-      - name: Locate tweak project
-        id: project
+          echo "Tweak.xm found at $TWEAK_xm_PATH"
+          echo "tweak_xm=$TWEAK_xm_PATH" >> $GITHUB_ENV
+
+      - name: Build the Tweak
         run: |
-          set -euo pipefail
-          TWEAK_XM=$(find . -name Tweak.xm -not -path './theos/*' -not -path '*/.theos/*' -print -quit)
-          if [ -z "$TWEAK_XM" ]; then
-            echo "::error::Tweak.xm not found"
+          TWEAK_xm_PATH="${{ env.tweak_xm }}"
+          MAKEFILE_DIR=$(dirname "$TWEAK_xm_PATH")
+          cd "$MAKEFILE_DIR"
+
+          echo "Building tweak with Tweak.xm in directory: $MAKEFILE_DIR"
+          make clean
+          make
+
+      - name: Find and Upload the generated .dylib
+        id: find_dylib
+        run: |
+          # Search for the generated .dylib file anywhere in the workspace
+          DYLIB_PATH=$(find . -type f -name "*.dylib" -print -quit)
+
+          if [ -z "$DYLIB_PATH" ]; then
+            echo "No .dylib file found!"
             exit 1
           fi
-          TWEAK_DIR=$(dirname "$TWEAK_XM")
-          echo "Tweak project: $TWEAK_DIR"
-          echo "dir=$TWEAK_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Build tweak
-        working-directory: ${{ steps.project.outputs.dir }}
-        run: |
-          set -euo pipefail
-          make clean || true
-          make -j"$(sysctl -n hw.ncpu)"
+          echo "Found .dylib at: $DYLIB_PATH"
+          echo "dylib_path=$DYLIB_PATH" >> $GITHUB_ENV
 
-      - name: Collect and sign dylib
-        id: collect
-        run: |
-          set -euo pipefail
-          PROJ="${{ steps.project.outputs.dir }}"
-          DYLIB=$(find "$PROJ/.theos/obj" -type f -name '*.dylib' -print -quit)
-          if [ -z "$DYLIB" ]; then
-            echo "::error::No .dylib produced under $PROJ/.theos/obj"
-            exit 1
-          fi
-          if command -v ldid >/dev/null; then ldid -S "$DYLIB"; fi
-          OUT="$RUNNER_TEMP/package"
-          mkdir -p "$OUT"
-          cp "$DYLIB" "$OUT/"
-          PLIST=$(find "$PROJ" -maxdepth 1 -name '*.plist' -print -quit)
-          if [ -n "${PLIST:-}" ]; then cp "$PLIST" "$OUT/"; fi
-          echo "Found $(basename "$DYLIB")"
-          echo "out=$OUT" >> "$GITHUB_OUTPUT"
-
-      - name: Upload dylib
+      - name: Upload the generated .dylib
         uses: actions/upload-artifact@v4
         with:
-          name: skpdump-dylib
-          path: ${{ steps.collect.outputs.out }}
-          if-no-files-found: error
+          name: Tweak-dylib
+          path: "${{ env.dylib_path }}"
