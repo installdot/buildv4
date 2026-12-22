@@ -169,8 +169,6 @@ static void DumpAllSchemas() {
 // ------------------------------------------------------------------ hooks
 // HttpRPCTransport.Call(string path, string payload, int timeoutMS)
 static Il2CppObject *(*orig_Call_str)(Il2CppObject *self, Il2CppString *path, Il2CppString *payload, int timeoutMS, Il2CppMethodInfo *mi);
-// HttpRPCTransport.Call(string path, Stream payload, int timeout)
-static Il2CppObject *(*orig_Call_stream)(Il2CppObject *self, Il2CppString *path, Il2CppObject *payload, int timeout, Il2CppMethodInfo *mi);
 // ByteBuffer.ReadString()
 static Il2CppString *(*orig_ReadString)(Il2CppObject *self, Il2CppMethodInfo *mi);
 // GameConfigParse.Decrypt(string)
@@ -203,11 +201,6 @@ static void DumpPayload(Il2CppString *path, Il2CppString *payload) {
 static Il2CppObject *Hook_Call_str(Il2CppObject *self, Il2CppString *path, Il2CppString *payload, int timeoutMS, Il2CppMethodInfo *mi) {
     @try { DumpPayload(path, payload); } @catch (NSException *e) {}
     return orig_Call_str(self, path, payload, timeoutMS, mi);
-}
-
-static Il2CppObject *Hook_Call_stream(Il2CppObject *self, Il2CppString *path, Il2CppObject *payload, int timeout, Il2CppMethodInfo *mi) {
-    @try { DumpPayload(path, NULL); } @catch (NSException *e) {}
-    return orig_Call_stream(self, path, payload, timeout, mi);
 }
 
 static Il2CppString *Hook_ReadString(Il2CppObject *self, Il2CppMethodInfo *mi) {
